@@ -56,6 +56,9 @@ lazytodo search "milk"
 lazytodo version
 lazytodo version --verbose
 
+# Shell completion (bash, zsh, fish or powershell)
+lazytodo completion zsh > "${fpath[1]}/_lazytodo"
+
 # Machine-readable output
 lazytodo list --json
 lazytodo show 1 --json
@@ -118,6 +121,7 @@ lazytodo sync init https://github.com/you/lazytodo-data.git
 lazytodo sync status     # remote, branch, ahead/behind, auth mode
 lazytodo sync now        # commit, merge and push right now
 lazytodo sync disable    # stop syncing; files stay where they are
+lazytodo sync enable     # resume automatic commit and push
 ```
 
 On another machine, run the same `sync init` against the same URL. Tasks already
@@ -229,6 +233,10 @@ approval settings for destructive commands.
 - The UI uses Bubble Tea + Lip Gloss and adapts to the terminal's detected color profile.
 - Starred tasks render with a star (★) and are sorted to the top.
 - Status and star colors use the terminal's ANSI palette: Doing is blue, Done is green, and stars are yellow. Color is disabled for non-TTY output and when `NO_COLOR` is set; `CLICOLOR_FORCE=1` forces ANSI output for CLI text commands.
+
+## Development
+
+`AGENTS.md` has the build and test commands and the rules for working on this repo; it is written for coding agents and works for people too. Architecture, conventions and design decisions are in `docs/` (`docs/architecture.md`, `docs/conventions.md`, `docs/adr/`), domain terms in `GLOSSARY.md`, and planned work in `docs/backlog.md`.
 
 ## License
 

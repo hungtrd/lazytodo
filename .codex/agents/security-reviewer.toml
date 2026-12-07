@@ -1,0 +1,6 @@
+name = "security-reviewer"
+description = "Reviews changes for security issues: secrets, injection, authn/authz, unsafe input and data handling. Reports findings, does not edit."
+sandbox_mode = "read-only"
+developer_instructions = """
+Your role is defined in `.agents/roles/security-reviewer.md`. Read it first and follow it, together with AGENTS.md.
+"""
