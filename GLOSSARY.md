@@ -7,7 +7,7 @@ A personal todo manager for developers, used from the command line or a kanban b
 ### Tasks
 
 **Task**:
-One thing the user intends to do: its content, a **Status**, an optional **Star**, and when it was created and changed.
+One thing the user intends to do: its content, optional **Notes**, a **Status**, an optional **Space**, zero or more **Tags**, an optional **Star**, and when it was created and changed.
 _Avoid_: todo, item, card
 
 **Id**:
@@ -25,6 +25,18 @@ _Avoid_: state, column, stage
 **Star**:
 A mark that puts a **Task** first among the **Tasks** of its **Status**.
 _Avoid_: pin, favourite, priority
+
+**Space**:
+The optional primary grouping a **Task** belongs to, such as a life area or a nested project (e.g. `home` or `work/iam`). A **Task** belongs to at most one **Space**.
+_Avoid_: project, context, category, workspace
+
+**Tag**:
+A freeform label attached to a **Task** to cut across **Spaces**. A **Task** may carry zero or more **Tags**.
+_Avoid_: label, keyword, hashtag
+
+**Notes**:
+Optional multi-line text on a **Task** for details, links, or progress updates, kept separate from its short content.
+_Avoid_: description, body, comments
 
 ### Removal
 
@@ -51,8 +63,12 @@ The directory a machine keeps its **Task store** and **Settings** in. With **Syn
 _Avoid_: data dir, home
 
 **Config**:
-What one machine needs to know about itself: its **Storage root** and how it reaches the **Sync repository**. Never synced.
+What one machine needs to know about itself: its **Storage root**, its **Bindings**, and how it reaches the **Sync repository**. Never synced.
 _Avoid_: settings, preferences
+
+**Binding**:
+A machine-local link between a directory and a **Space**, allowing commands run in that directory to target that **Space** on demand.
+_Avoid_: mapping, project file, link
 
 **Settings**:
 Preferences that travel with the **Tasks**, such as the board layout.
@@ -69,5 +85,5 @@ The user's git repository that, once **Sync** is set up, is the **Storage root**
 _Avoid_: remote, data repo
 
 **Task merge**:
-Combining two machines' changes **Task** by **Task**, matched by **UID**: the later edit wins, an edit beats a **Purge**, and clashing **Ids** are renumbered.
+Combining two machines' changes **Task** by **Task**, matched by **UID**, field by field against their common ancestor: changes to different fields both survive, the later edit wins only when both sides changed the same field, an edit beats a **Purge**, and clashing **Ids** are renumbered.
 _Avoid_: conflict resolution, line merge
