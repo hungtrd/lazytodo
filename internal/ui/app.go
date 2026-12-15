@@ -6,10 +6,10 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/hungtrd/lazytodo/internal/task"
+	"github.com/hungtrd/lazytodo/internal/app"
 )
 
-func Run(svc *task.Service) error {
+func Run(svc *app.Engine, _ string) error {
 	// Pull once before the board is built so the session starts from what other
 	// machines have already pushed. A failure here is not fatal: the local
 	// tasks are still perfectly usable offline.

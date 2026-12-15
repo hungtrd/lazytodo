@@ -3,7 +3,6 @@ package ui
 import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/task"
 )
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -35,7 +34,7 @@ func (m Model) updateListMode(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(items) == 0 {
 			return m, nil
 		}
-		order := task.SortedOrder(items)
+		order := domain.SortedOrder(items)
 		pos := indexOf(order, cur)
 		if pos == -1 {
 			pos = 0
@@ -48,7 +47,7 @@ func (m Model) updateListMode(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if len(items) == 0 {
 			return m, nil
 		}
-		order := task.SortedOrder(items)
+		order := domain.SortedOrder(items)
 		pos := indexOf(order, cur)
 		if pos == -1 {
 			pos = 0
@@ -76,7 +75,7 @@ func (m Model) updateListMode(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		it := items[cur]
-		_ = m.svc.ToggleStar(it.Id)
+		_ = m.svc.ToggleStar(it.ID)
 		m.tasksByStatus[col][cur].IsStarred = !m.tasksByStatus[col][cur].IsStarred
 	case "n":
 		m.mode = modeNew
@@ -98,17 +97,17 @@ func (m Model) updateListMode(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		it := items[cur]
-		if _, err := m.svc.Archive(it.Id); err == nil {
+		if _, err := m.svc.Archive(it.ID); err == nil {
 			m.removeFromColumn(col, cur)
 		}
 	case "g":
 		if len(items) > 0 {
-			order := task.SortedOrder(items)
+			order := domain.SortedOrder(items)
 			m.selectedIdx[col] = order[0]
 		}
 	case "G":
 		if len(items) > 0 {
-			order := task.SortedOrder(items)
+			order := domain.SortedOrder(items)
 			m.selectedIdx[col] = order[len(order)-1]
 		}
 	case "v":

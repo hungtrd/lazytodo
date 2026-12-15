@@ -9,8 +9,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
+	"github.com/hungtrd/lazytodo/internal/app"
 	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/task"
 )
 
 // ErrNoTerminal is returned when the edit form is asked for outside a terminal,
@@ -125,7 +125,7 @@ func (m editModel) moveFocus(delta int) editModel {
 }
 
 func (m editModel) View() string {
-	title := m.styles.header.Render(fmt.Sprintf("Edit task %s", m.original.Id))
+	title := m.styles.header.Render(fmt.Sprintf("Edit task %s", m.original.ID))
 
 	statusValue := m.styles.theme.Status(m.status).Render(statusTitle(m.status))
 	starValue := "no"
@@ -178,34 +178,34 @@ func nextEditStatus(status domain.TaskStatus) domain.TaskStatus {
 
 // RunEditForm opens the interactive editor and reports the changes the user
 // made. saved is false when they cancelled or changed nothing.
-func RunEditForm(item domain.Task) (task.Patch, bool, error) {
+func RunEditForm(item domain.Task) (app.Patch, bool, error) {
 	if !term.IsTerminal(os.Stdout.Fd()) || !term.IsTerminal(os.Stdin.Fd()) {
-		return task.Patch{}, false, ErrNoTerminal
+		return app.Patch{}, false, ErrNoTerminal
 	}
 
 	renderer := lipgloss.NewRenderer(os.Stdout)
 	program := tea.NewProgram(newEditModel(item, renderer), tea.WithOutput(os.Stdout))
 	result, err := program.Run()
 	if err != nil {
-		return task.Patch{}, false, err
+		return app.Patch{}, false, err
 	}
 
 	final, ok := result.(editModel)
 	if !ok || final.cancelled || !final.saved {
-		return task.Patch{}, false, nil
+		return app.Patch{}, false, nil
 	}
 	return final.patch()
 }
 
 // patch reports only the fields that actually changed, so an untouched form
 // leaves updated_at alone.
-func (m editModel) patch() (task.Patch, bool, error) {
+func (m editModel) patch() (app.Patch, bool, error) {
 	content := strings.TrimSpace(m.content.Value())
 	if content == "" {
-		return task.Patch{}, false, fmt.Errorf("content is empty")
+		return app.Patch{}, false, fmt.Errorf("content is empty")
 	}
 
-	var patch task.Patch
+	var patch app.Patch
 	changed := false
 	if content != m.original.Content {
 		patch.Content = &content

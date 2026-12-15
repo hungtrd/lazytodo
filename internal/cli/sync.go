@@ -5,14 +5,15 @@ import (
 	"path/filepath"
 	"strings"
 
-	appconfig "github.com/hungtrd/lazytodo/internal/config"
+	"github.com/hungtrd/lazytodo/internal/app"
+	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/hungtrd/lazytodo/internal/gitsync"
 	"github.com/hungtrd/lazytodo/internal/repository"
 	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
 	"github.com/spf13/cobra"
 )
 
-func (a *app) newSyncCommand() *cobra.Command {
+func (a *cliApp) newSyncCommand() *cobra.Command {
 	command := &cobra.Command{
 		Use:   "sync",
 		Short: "Sync tasks with a git repository",
@@ -25,44 +26,52 @@ func (a *app) newSyncCommand() *cobra.Command {
 		a.newSyncInitCommand(),
 		a.newSyncStatusCommand(),
 		a.newSyncNowCommand(),
+		a.newSyncPullCommand(),
 		a.newSyncToggleCommand("enable", true),
 		a.newSyncToggleCommand("disable", false),
 		newSyncMergeDriverCommand(),
+		newSyncMergeSettingsCommand(),
 	)
 	return command
 }
 
-func (a *app) newSyncInitCommand() *cobra.Command {
+func (a *cliApp) newSyncInitCommand() *cobra.Command {
 	var path, branch, remote, tokenUser string
-	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "init <git-url>",
 		Short: "Connect task storage to a git repository",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := app.CheckAgentAllowed("sync init"); err != nil {
+				return err
+			}
 			url := strings.TrimSpace(args[0])
 			if url == "" {
-				return fmt.Errorf("git URL is empty")
+				return domain.NewError(domain.ErrCodeInvalidInput, "git URL is empty", "")
 			}
 			if !gitsync.Available() {
-				return fmt.Errorf("git is not installed or not on PATH")
+				return domain.NewError(domain.ErrCodeSync, "git is not installed or not on PATH", "")
 			}
 
 			cfg, err := a.configRepo.Load()
 			if err != nil {
 				return err
 			}
-			git := repository.GitSync{
+			oldTasksPath, err := repofs.TasksFilePath(cfg)
+			if err != nil {
+				return err
+			}
+
+			gitCfg := repository.GitSync{
 				Enabled:   true,
 				AutoPush:  true,
 				Remote:    remote,
 				Branch:    branch,
 				TokenUser: tokenUser,
 			}
-			// Fail before touching anything if HTTPS auth cannot work.
-			auth := gitsync.NewAuth(git, url)
+			auth := gitsync.NewAuth(gitCfg, url)
 			if err := auth.Check(); err != nil {
-				return err
+				return domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)
 			}
 
 			root, err := resolveSyncPath(path)
@@ -70,7 +79,7 @@ func (a *app) newSyncInitCommand() *cobra.Command {
 				return err
 			}
 			runner := gitsync.NewRunner(root, auth)
-			if err := prepareRepo(runner, url, branch, remote); err != nil {
+			if err := gitsync.PrepareRepo(runner, url, branch, remote); err != nil {
 				return err
 			}
 			if err := gitsync.EnsureMergeAttribute(root); err != nil {
@@ -80,24 +89,42 @@ func (a *app) newSyncInitCommand() *cobra.Command {
 				return err
 			}
 
-			// SetStorageRoot moves any existing tasks file into the repository.
-			cfg, err = appconfig.NewService(a.configRepo).SetStorageRoot(root, false)
+			next := cfg
+			next.StorageRoot = root
+			next.Git = &gitCfg
+			newTasksPath, err := repofs.TasksFilePath(next)
 			if err != nil {
 				return err
 			}
-			cfg.Git = &git
-			if err := a.configRepo.Save(cfg); err != nil {
+
+			// Merge any pre-existing local tasks into the cloned repo instead of
+			// failing with "already exists" (fixes audit bug #3).
+			mergedLocal, err := gitsync.MergeExistingTasksFile(oldTasksPath, newTasksPath)
+			if err != nil {
 				return err
 			}
+			oldSettingsPath := repofs.SettingsFilePath(oldTasksPath)
+			newSettingsPath := repofs.SettingsFilePath(newTasksPath)
+			copiedSettings, _ := repofs.CopyFile(oldSettingsPath, newSettingsPath, false)
 
-			syncer, err := a.syncer(cfg)
+			if err := a.configRepo.Save(next); err != nil {
+				return err
+			}
+			if mergedLocal && oldTasksPath != newTasksPath {
+				_ = repofs.RemoveFile(oldTasksPath)
+			}
+			if copiedSettings && oldSettingsPath != newSettingsPath {
+				_ = repofs.RemoveFile(oldSettingsPath)
+			}
+
+			syncer, err := a.syncer(next)
 			if err != nil {
 				return err
 			}
 			if err := syncer.Sync(); err != nil {
-				return err
+				return domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)
 			}
-			if jsonOutput {
+			if a.jsonOutput {
 				return writeJSON(cmd.OutOrStdout(), map[string]string{
 					"storage_root": root,
 					"remote":       syncer.Remote(),
@@ -114,13 +141,11 @@ func (a *app) newSyncInitCommand() *cobra.Command {
 	cmd.Flags().StringVar(&branch, "branch", gitsync.DefaultBranch, "branch to sync")
 	cmd.Flags().StringVar(&remote, "remote", gitsync.DefaultRemote, "remote name")
 	cmd.Flags().StringVar(&tokenUser, "token-user", gitsync.DefaultTokenUser, "username paired with the token (use oauth2 for GitLab)")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output JSON")
 	return cmd
 }
 
-func (a *app) newSyncStatusCommand() *cobra.Command {
-	var jsonOutput bool
-	cmd := &cobra.Command{
+func (a *cliApp) newSyncStatusCommand() *cobra.Command {
+	return &cobra.Command{
 		Use:   "status",
 		Short: "Show sync configuration and state",
 		Args:  cobra.NoArgs,
@@ -130,7 +155,7 @@ func (a *app) newSyncStatusCommand() *cobra.Command {
 				return err
 			}
 			if cfg.Git == nil || !cfg.Git.Enabled {
-				if jsonOutput {
+				if a.jsonOutput {
 					return writeJSON(cmd.OutOrStdout(), map[string]any{"enabled": false})
 				}
 				fmt.Fprintln(cmd.OutOrStdout(), "Sync is not enabled. Run: lazytodo sync init <git-url>")
@@ -150,11 +175,9 @@ func (a *app) newSyncStatusCommand() *cobra.Command {
 				return err
 			}
 
-			if jsonOutput {
+			if a.jsonOutput {
 				return writeJSON(cmd.OutOrStdout(), map[string]any{
-					"enabled": true,
-					// The token value is deliberately absent: auth only ever
-					// reports whether the environment variable is populated.
+					"enabled":      true,
 					"auth":         syncer.Runner().Auth().Describe(),
 					"storage_root": cfg.StorageRoot,
 					"remote":       syncer.Remote(),
@@ -177,12 +200,10 @@ func (a *app) newSyncStatusCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output JSON")
-	return cmd
 }
 
-func (a *app) newSyncNowCommand() *cobra.Command {
-	cmd := &cobra.Command{
+func (a *cliApp) newSyncNowCommand() *cobra.Command {
+	return &cobra.Command{
 		Use:   "now",
 		Short: "Commit, merge and push right away",
 		Args:  cobra.NoArgs,
@@ -192,36 +213,65 @@ func (a *app) newSyncNowCommand() *cobra.Command {
 				return err
 			}
 			if err := syncer.Sync(); err != nil {
-				return err
+				return domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)
+			}
+			if a.jsonOutput {
+				return writeJSON(cmd.OutOrStdout(), map[string]bool{"synced": true})
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "Sync complete.")
 			return nil
 		},
 	}
-	return cmd
 }
 
-func (a *app) newSyncToggleCommand(name string, enable bool) *cobra.Command {
-	short := "Resume automatic commit and push"
+func (a *cliApp) newSyncPullCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:   "pull",
+		Short: "Fetch and merge remote changes without pushing",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			_, syncer, err := a.enabledSyncer()
+			if err != nil {
+				return err
+			}
+			if err := syncer.Pull(); err != nil {
+				return domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)
+			}
+			if a.jsonOutput {
+				return writeJSON(cmd.OutOrStdout(), map[string]bool{"pulled": true})
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Pull complete.")
+			return nil
+		},
+	}
+}
+
+func (a *cliApp) newSyncToggleCommand(name string, enable bool) *cobra.Command {
+	short := "Resume automatic sync"
 	if !enable {
-		short = "Stop automatic commit and push (files are left in place)"
+		short = "Stop automatic sync (files are left in place)"
 	}
 	return &cobra.Command{
 		Use:   name,
 		Short: short,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := app.CheckAgentAllowed("sync " + name); err != nil {
+				return err
+			}
 			cfg, err := a.configRepo.Load()
 			if err != nil {
 				return err
 			}
 			if cfg.Git == nil {
-				return fmt.Errorf("sync is not configured; run: lazytodo sync init <git-url>")
+				return domain.NewError(domain.ErrCodeSync, "sync is not configured", "Run: lazytodo sync init <git-url>")
 			}
 			cfg.Git.Enabled = enable
-			cfg.Git.AutoPush = enable
 			if err := a.configRepo.Save(cfg); err != nil {
 				return err
+			}
+			if a.jsonOutput {
+				return writeJSON(cmd.OutOrStdout(), map[string]bool{"enabled": enable})
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Sync %sd.\n", name)
 			return nil
@@ -229,8 +279,6 @@ func (a *app) newSyncToggleCommand(name string, enable bool) *cobra.Command {
 	}
 }
 
-// newSyncMergeDriverCommand is invoked by git itself, never by a person, so it
-// stays out of the help listing.
 func newSyncMergeDriverCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:    "merge-driver <base> <ours> <theirs>",
@@ -243,7 +291,18 @@ func newSyncMergeDriverCommand() *cobra.Command {
 	}
 }
 
-// resolveSyncPath defaults the repository location to ~/.lazytodo/sync.
+func newSyncMergeSettingsCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:    "merge-settings <base> <ours> <theirs>",
+		Short:  "Merge two revisions of settings.json (used by git)",
+		Args:   cobra.ExactArgs(3),
+		Hidden: true,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return gitsync.MergeSettingsFiles(args[0], args[1], args[2])
+		},
+	}
+}
+
 func resolveSyncPath(path string) (string, error) {
 	if strings.TrimSpace(path) != "" {
 		return repofs.ResolveStorageRoot(path)
@@ -253,26 +312,4 @@ func resolveSyncPath(path string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(configPath), "sync"), nil
-}
-
-// prepareRepo clones into an empty directory, or initialises one in place and
-// points it at the remote when the directory already holds files.
-func prepareRepo(runner *gitsync.Runner, url, branch, remote string) error {
-	if runner.IsRepo() {
-		return runner.SetRemote(remote, url)
-	}
-	empty, err := runner.IsEmptyDir()
-	if err != nil {
-		return err
-	}
-	if empty {
-		if err := runner.Clone(url, ""); err == nil {
-			return nil
-		}
-		// A brand new remote has nothing to clone; fall through to init.
-	}
-	if err := runner.Init(branch); err != nil {
-		return err
-	}
-	return runner.SetRemote(remote, url)
 }

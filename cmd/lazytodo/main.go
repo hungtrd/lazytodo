@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"os"
 
 	"github.com/hungtrd/lazytodo/internal/cli"
@@ -9,15 +8,14 @@ import (
 )
 
 func main() {
-	root := cli.NewRootCommand(cli.Dependencies{
+	err := cli.Execute(cli.Dependencies{
 		RunUI:       ui.Run,
 		RunEditForm: ui.RunEditForm,
 		In:          os.Stdin,
 		Out:         os.Stdout,
 		Err:         os.Stderr,
 	})
-	if err := root.Execute(); err != nil {
-		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+	if err != nil {
 		os.Exit(1)
 	}
 }

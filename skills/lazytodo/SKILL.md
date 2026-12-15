@@ -1,118 +1,116 @@
 ---
 name: lazytodo
-description: Manage the user's local todo list with the lazytodo CLI - create, list, search, edit, archive and restore tasks across todo/doing/done.
+description: Manage local and git-synced tasks with the lazytodo CLI — organize by Space and Tags, append Notes, filter by directory binding (--here), and address tasks safely by UID.
 homepage: https://github.com/hungtrd/lazytodo
 metadata: {"openclaw":{"requires":{"bins":["lazytodo"]},"os":["darwin","linux"],"emoji":"✅"}}
 ---
 
 # lazytodo
 
-`lazytodo` is a command line todo list. Tasks move through `todo`, `doing` and
-`done`, and deleted tasks go to `archived` rather than disappearing.
+`lazytodo` is a command line task manager. Tasks move through `todo`, `doing`,
+and `done`; deleted tasks go to `archived` rather than disappearing. Tasks can
+belong to an optional **Space** (e.g. `home`, `personal`, `work/iam`), carry
+zero or more **Tags** (e.g. `bug`, `urgent`), and store multi-line **Notes**.
 
 ## Safety rules
 
-Read these before running anything. lazytodo does **not** enforce them; they are
-your responsibility.
-
-- **`purge` is permanent and cannot be undone. Always ask the user first.**
-  Never run `lazytodo purge --all` on your own initiative.
-- **Never run `config set`, `config reset`, `sync init`, `sync enable` or
-  `sync disable`.** These change where the user's data lives and how it is
-  synced. Suggest the command and let the user run it.
-- **Never read, print, echo or copy `LAZYTODO_GIT_TOKEN`**, and do not run
-  `env`, `printenv` or similar to look for it. It is a git credential.
+- **`LAZYTODO_AGENT_MODE=1` is enforced by the binary.** When set, `purge`,
+  `config set/reset`, `sync init/enable/disable`, `bind`, `unbind`, and
+  `ui`/`--ui` fail immediately with error code `agent_mode_forbidden`.
+- **Even without `LAZYTODO_AGENT_MODE=1`, never run `purge`, `config set/reset`,
+  `sync init/enable/disable`, `bind`, or `unbind` without explicit user
+  approval.**
+- **Never read, print, echo, or copy `LAZYTODO_GIT_TOKEN`**, and do not inspect
+  environment variables looking for it.
 - `delete` is safe: it archives, and `restore` brings the task back.
-- Archived tasks are hidden from `list` unless you pass `--status archived`. If
-  a task seems to have vanished, check there before telling the user it is gone.
+- Archived tasks are hidden from `list` unless `--status archived` or `--all` is
+  passed.
 
 ## Using the CLI
 
-Always pass `--json`. Every command below supports it and returns machine
-readable output on stdout; errors go to stderr with exit status 1.
+Always pass `--json`. Successful responses are JSON on `stdout`; errors are
+structured JSON on `stderr` with a non-zero exit code:
+
+```json
+{
+  "error": {
+    "code": "unbound_directory",
+    "message": "directory \"/path/to/repo\" is not bound to any space",
+    "hint": "Run: lazytodo bind <space>"
+  }
+}
+```
+
+Prefer addressing tasks by their permanent **`uid`** (rather than short `id`)
+for `show`, `edit`, `delete`, and `restore`, because git sync may renumber short
+IDs across machines.
 
 | Command | What it does |
 | --- | --- |
-| `lazytodo create <content> [--status todo\|doing\|done] [--star] --json` | Create a task. Aliases: `add`, `new`. |
-| `lazytodo list [--status <status>] --json` | List tasks. Without `--status`, archived tasks are excluded. Alias: `ls`. |
-| `lazytodo show <id> --json` | One task in full. Alias: `detail`. |
-| `lazytodo search <query> [--status <status>] --json` | Case-insensitive substring match on content. |
-| `lazytodo edit <id> --content <text> --json` | Change the text. |
-| `lazytodo edit <id> --status <status> --json` | Move between statuses. `-s` is short for `--status`. |
-| `lazytodo edit <id> --star --json` / `--unstar --json` | Star or unstar. Starred tasks sort first. |
-| `lazytodo delete <id> --yes --json` | Archive a task. Aliases: `del`, `rm`. |
-| `lazytodo restore <id> [--status todo\|doing\|done] --json` | Bring an archived task back; defaults to `todo`. |
-| `lazytodo purge <id> --yes --json` | **Destructive.** Ask the user first. |
+| `lazytodo create <content> [--space <space> \| --here] [-t <tag,...>] [--notes <text>] [-s todo\|doing\|done] [--star] --json` | Create a task. Aliases: `add`, `new`. `content` is stored verbatim. |
+| `lazytodo list [-s <status>] [--all] [--space <space> \| --here] [-t <tag,...>] [--star] --json` | List tasks. `--space work` matches `work` and `work/*`; `--space none` matches unassigned tasks. Alias: `ls`. |
+| `lazytodo show <id\|uid> --json` | Inspect one task in full, including `uid` and multi-line `notes`. Alias: `detail`. |
+| `lazytodo search <query> [--space <space> \| --here] [-t <tag,...>] [-s <status>] [--all] --json` | Case-insensitive match across `content` and `notes`. |
+| `lazytodo edit <id\|uid> [--content <text>] [-s <status>] [--space <space> \| --here \| --clear-space] [--add-tag <t,...>] [--remove-tag <t,...>] [-t <t,...>] [--notes <text> \| --append-note <text> [--timestamp]] [--star \| --unstar] --json` | Update fields. Prefer `--add-tag`/`--remove-tag` and `--append-note` to avoid overwriting existing metadata. |
+| `lazytodo delete <id\|uid> --yes --json` | Archive a task. Aliases: `del`, `rm`. |
+| `lazytodo restore <id\|uid> [-s todo\|doing\|done] --json` | Restore an archived task (defaults to `todo`). |
+| `lazytodo spaces --json` | List active spaces and task counts. |
+| `lazytodo tags [--space <space> \| --here] --json` | List active tags and task counts. |
+| `lazytodo bindings --json` | Read-only list of directory-to-space bindings. |
 | `lazytodo sync status --json` | Read-only check of git sync state. |
-| `lazytodo version --json` | Version of the running binary. Add `--verbose` for commit, build date, Go version and platform. |
+| `lazytodo sync pull --json` / `lazytodo sync now --json` | Pull remote updates or push pending commits against the configured remote. |
+| `lazytodo version --json` | Version and build details of the running binary. |
 
 Notes that will otherwise trip you up:
 
-- **`delete` and `purge` need `--yes` whenever you pass `--json`.** Without
-  `--yes` they prompt on stderr and wait for input, which will hang.
-- **`lazytodo edit <id>` with no field flag opens an interactive terminal
-  form.** Always pass at least one of `--content`, `--status`, `--star` or
-  `--unstar`.
-- Multi-word content does not need quoting, but quoting is safer:
-  `lazytodo create "Buy oat milk" --json`.
-- Without `--json`, the table view truncates long or multi-line content and
-  marks it with ` ...`. With `--json` you always get the whole text, which is
-  another reason to always pass it.
-- Ids are short numbers. They are stable on one machine, but git sync may
-  renumber a task if two machines created tasks offline at the same time, so
-  re-read ids with `list` rather than caching them across a conversation.
+- **`delete` requires `--yes` whenever `--json` is passed.**
+- **`lazytodo edit <id|uid>` with no field flags opens an interactive form** and
+  is rejected in agent mode or without a terminal. Always pass at least one
+  field flag.
+- **Content is never parsed for `@space` or `#tag`**: strings like
+  `"Review PR #142 with @nam"` are kept verbatim. Always pass `--space` / `--tag`.
+- **`--here` uses the directory binding configured by the user.** If it returns
+  `unbound_directory`, suggest `lazytodo bind <space>` to the user instead of
+  guessing a space name.
 
 ## Output shape
 
-`create`, `show`, `edit` and `restore` return one object; `list` and `search`
-return an array of them:
+`create`, `show`, `edit`, and `restore` return one object; `list` and `search`
+return an array:
 
 ```json
 {
   "id": "3",
-  "content": "Write the release notes",
-  "status": "todo",
-  "is_starred": false,
+  "uid": "22bf01a328953832",
+  "content": "Fix auth timeout",
+  "notes": "Reproduced on staging",
+  "status": "doing",
+  "space": "work/iam",
+  "tags": ["bug", "urgent"],
+  "is_starred": true,
+  "started_at": 1786524500,
   "created_at": 1786524466,
-  "updated_at": 1786524476
+  "updated_at": 1786524520
 }
 ```
 
-- `status` is always one of `"todo"`, `"doing"`, `"done"`, `"archived"`.
-- Timestamps are Unix seconds. `updated_at` and `archived_at` are **absent**
-  rather than zero when unset, so check for the key before reading it. An
-  archived task carries `"archived_at"`; a never-edited task has no
-  `"updated_at"`.
-- `delete` returns `{"archived_id": "3"}`, `purge` returns `{"purged_id": "3"}`,
-  and `purge --all` returns `{"purged_count": 2}`.
+- `uid` is permanent; always use it for follow-up mutations.
+- `notes`, `space`, `tags`, `started_at`, `updated_at`, and `archived_at` are
+  omitted when unset.
+- `delete` returns `{"archived_id": "3", "archived_uid": "22bf01a328953832"}`.
 
 ## Worked examples
 
 ```bash
-# What is on the list right now?
-lazytodo list --json
+# Inspect backlog for the repository bound to the current directory
+lazytodo list --here --json
 
-# Add something and start working on it.
-lazytodo create "Review the sync PR" --json
-lazytodo edit 4 --status doing --json
+# Pick up a task by UID and record progress
+lazytodo edit 22bf01a328953832 -s doing --append-note "Investigating Redis pool timeout" --json
 
-# Finish it.
-lazytodo edit 4 --status done --json
+# Finish it and add a tag without removing existing tags
+lazytodo edit 22bf01a328953832 -s done --add-tag verified --append-note "Fixed in commit abc1234" --json
 
-# Clear it off the board without losing it.
-lazytodo delete 4 --yes --json
-
-# The user asks where a task went.
-lazytodo list --status archived --json
-lazytodo restore 4 --json
-
-# Find something by text.
-lazytodo search "release notes" --json
+# Create a personal task explicitly in the home space
+lazytodo create "Replace kitchen bulb" --space home -t buy --json
 ```
-
-## When not to use this skill
-
-- The user is asking about a todo list in another tool (Things, Todoist, a
-  GitHub issue tracker). This skill only manages the local lazytodo store.
-- The user wants to browse visually. Suggest `lazytodo --ui`, which opens a
-  kanban board, and let them run it themselves; it takes over the terminal.

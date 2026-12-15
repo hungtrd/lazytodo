@@ -15,7 +15,7 @@ func (m Model) moveTask(from domain.TaskStatus, index int, to domain.TaskStatus)
 		return m
 	}
 	task := list[index]
-	_ = m.svc.Move(task.Id, to)
+	_ = m.svc.Move(task.ID, to)
 	// update local state similarly
 	m.tasksByStatus[from] = append(list[:index], list[index+1:]...)
 	task.Status = to

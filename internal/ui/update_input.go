@@ -24,7 +24,7 @@ func (m Model) updateInputMode(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			} else if m.mode == modeEdit && m.editingRef != nil {
 				ref := *m.editingRef
 				t := m.tasksByStatus[ref.status][ref.index]
-				_ = m.svc.UpdateContent(t.Id, content)
+				_ = m.svc.UpdateContent(t.ID, content)
 				m.tasksByStatus[ref.status][ref.index].Content = content
 			}
 		}

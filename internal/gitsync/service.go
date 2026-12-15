@@ -26,14 +26,12 @@ const (
 	StateError
 )
 
-// Status is a snapshot for the TUI footer and `sync status`.
 type Status struct {
 	State    State
 	Message  string
 	LastPush time.Time
 }
 
-// Label renders a short indicator for the TUI footer.
 func (s Status) Label() string {
 	switch s.State {
 	case StatePending:
@@ -47,8 +45,10 @@ func (s Status) Label() string {
 	}
 }
 
-// Service commits every task change immediately and pushes on a debounce, so
-// typing in the TUI is never blocked on the network.
+// Service commits every task change immediately and pushes on a debounce.
+// Local worktree operations (CommitAll, Merge) are serialized with the store
+// through workMu, while network operations (Fetch, Push) run outside workMu so
+// interactive UI writes are never blocked on the network.
 type Service struct {
 	runner   *Runner
 	remote   string
@@ -57,23 +57,28 @@ type Service struct {
 	debounce time.Duration
 	logPath  string
 
-	// syncMu serializes network work; Flush blocks on it so that quitting waits
-	// for an in-flight push rather than racing it.
+	// syncMu serializes full Sync/Pull network cycles.
 	syncMu sync.Mutex
+	// workMu serializes git worktree/index mutations with store file writes.
+	// Can be shared with app.Engine via SetWorkMutex.
+	workMu *sync.Mutex
 
-	mu     sync.Mutex
-	timer  *time.Timer
-	status Status
+	mu             sync.Mutex
+	timer          *time.Timer
+	dirtySeq       uint64
+	pushedSeq      uint64
+	status         Status
+	onStatusChange func(Status)
+	onReload       func()
 }
 
-// New builds a syncer for a repository at dir.
 func New(dir string, cfg repository.GitSync, logPath string) (*Service, error) {
 	if !Available() {
 		return nil, fmt.Errorf("git is not installed or not on PATH")
 	}
 	remoteURL := ""
 	runner := NewRunner(dir, Auth{})
-	if runner.IsRepo() {
+	if runner.IsRepoRoot() {
 		remoteURL, _ = runner.RemoteURL(remoteName(cfg))
 	}
 
@@ -85,7 +90,25 @@ func New(dir string, cfg repository.GitSync, logPath string) (*Service, error) {
 		autoPush: cfg.AutoPush,
 		debounce: debounceDuration(cfg),
 		logPath:  logPath,
+		workMu:   &sync.Mutex{},
 	}, nil
+}
+
+// SetWorkMutex attaches a shared mutex so store writes and git commit/merge
+// never race on the working tree or index.lock.
+func (s *Service) SetWorkMutex(mu *sync.Mutex) {
+	if mu != nil {
+		s.workMu = mu
+	}
+}
+
+// SetCallbacks registers optional listeners invoked on status transitions and
+// whenever a remote merge updates the working tree on disk.
+func (s *Service) SetCallbacks(onStatus func(Status), onReload func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onStatusChange = onStatus
+	s.onReload = onReload
 }
 
 func remoteName(cfg repository.GitSync) string {
@@ -111,10 +134,8 @@ func debounceDuration(cfg repository.GitSync) time.Duration {
 }
 
 func (s *Service) Runner() *Runner { return s.runner }
-
-func (s *Service) Remote() string { return s.remote }
-
-func (s *Service) Branch() string { return s.branch }
+func (s *Service) Remote() string  { return s.remote }
+func (s *Service) Branch() string  { return s.branch }
 
 func (s *Service) Status() Status {
 	s.mu.Lock()
@@ -122,112 +143,162 @@ func (s *Service) Status() Status {
 	return s.status
 }
 
-// StatusLabel satisfies task.Syncer for the UI footer.
 func (s *Service) StatusLabel() string { return s.Status().Label() }
 
-// NotifyChanged implements task.ChangeNotifier. The commit is synchronous
-// because it is local and fast; only the push is deferred.
+// NotifyChanged commits changes locally right away and schedules a debounced
+// push. Callers that already hold the shared workMu must call NotifyChangedLocked.
 func (s *Service) NotifyChanged(reason string) {
-	if _, err := s.runner.CommitAll("lazytodo: " + reason); err != nil {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+	s.NotifyChangedLocked(reason)
+}
+
+// NotifyChangedLocked commits changes while the caller already holds workMu.
+func (s *Service) NotifyChangedLocked(reason string) {
+	committed, err := s.runner.CommitAll("lazytodo: " + reason)
+	if err != nil {
 		s.fail("commit", err)
 		return
 	}
-	s.setStatus(StatePending, "")
-	if !s.autoPush {
+	if !committed {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.timer != nil {
-		s.timer.Stop()
-	}
-	s.timer = time.AfterFunc(s.debounce, func() {
-		if err := s.Sync(); err != nil {
-			s.logf("background sync failed: %v", err)
+	s.dirtySeq++
+	s.status.State = StatePending
+	s.status.Message = ""
+	status := s.status
+	onStatus := s.onStatusChange
+	if s.autoPush {
+		if s.timer != nil {
+			s.timer.Stop()
 		}
-	})
-}
-
-// Flush cancels any pending debounce and syncs right away. Callers use it when
-// the TUI exits or a CLI command is about to return.
-func (s *Service) Flush() error {
-	s.mu.Lock()
-	if s.timer != nil {
-		s.timer.Stop()
-		s.timer = nil
+		s.timer = time.AfterFunc(s.debounce, func() {
+			if err := s.Sync(); err != nil {
+				s.logf("background sync failed: %v", err)
+			}
+		})
 	}
-	pending := s.status.State
 	s.mu.Unlock()
-	if pending == StateIdle {
-		return nil
+
+	if onStatus != nil {
+		onStatus(status)
 	}
-	return s.Sync()
 }
 
-// Sync commits anything outstanding, merges the remote and pushes. It is the
-// single place network work happens, and it is serialized.
+// Flush cancels any pending debounce timer and pushes every committed change
+// made so far, retrying once if another local change arrived mid-push.
+func (s *Service) Flush() error {
+	for range 2 {
+		s.mu.Lock()
+		if s.timer != nil {
+			s.timer.Stop()
+			s.timer = nil
+		}
+		needsSync := s.pushedSeq < s.dirtySeq || s.status.State == StatePending
+		s.mu.Unlock()
+		if !needsSync {
+			return nil
+		}
+		if err := s.Sync(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Sync commits anything outstanding, fetches and merges remote changes, and
+// pushes. If remote changes were merged into the working tree, onReload fires.
 func (s *Service) Sync() error {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
 	s.setStatus(StateSyncing, "")
-	if err := s.prepare(); err != nil {
-		s.fail("prepare", err)
-		return err
+
+	s.workMu.Lock()
+	err := s.prepareLocked()
+	if err == nil {
+		_, err = s.runner.CommitAll("lazytodo: sync")
 	}
-	if _, err := s.runner.CommitAll("lazytodo: sync"); err != nil {
+	hasCommits := err == nil && s.runner.HasCommits()
+	s.mu.Lock()
+	targetSeq := s.dirtySeq
+	s.mu.Unlock()
+	s.workMu.Unlock()
+
+	if err != nil {
 		s.fail("commit", err)
 		return err
 	}
-	if !s.runner.HasCommits() {
-		s.setStatus(StateIdle, "")
+	if !hasCommits {
+		s.markSynced(targetSeq)
 		return nil
 	}
-	if err := s.pullLocked(); err != nil {
+
+	reloaded, err := s.pullUnlocked()
+	if err != nil {
 		s.fail("pull", err)
 		return err
 	}
+	if reloaded {
+		s.fireReload()
+	}
+
 	if err := s.runner.Push(s.remote, s.branch); err != nil {
 		s.fail("push", err)
 		return err
 	}
-	s.mu.Lock()
-	s.status = Status{State: StateIdle, LastPush: time.Now()}
-	s.mu.Unlock()
+
+	s.markSynced(targetSeq)
 	return nil
 }
 
-// Pull brings in remote changes without pushing, used at startup.
+// Pull brings in remote changes without pushing. Returns whether local files
+// changed on disk.
 func (s *Service) Pull() error {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
-	if err := s.prepare(); err != nil {
+
+	s.workMu.Lock()
+	err := s.prepareLocked()
+	s.workMu.Unlock()
+	if err != nil {
 		return err
 	}
-	return s.pullLocked()
-}
 
-func (s *Service) pullLocked() error {
-	// A fetch failure is not fatal on its own: the branch may not exist on a
-	// brand new remote. Push is the authority on whether the network works.
-	if err := s.runner.Fetch(s.remote, s.branch); err != nil {
-		s.logf("fetch failed: %v", err)
-		return nil
+	reloaded, err := s.pullUnlocked()
+	if err != nil {
+		return err
 	}
-	remoteRef := s.remote + "/" + s.branch
-	if !s.runner.RefExists(remoteRef) || !s.runner.HasCommits() {
-		return nil
-	}
-	if err := s.runner.Merge(remoteRef); err != nil {
-		return fmt.Errorf("%w\nlocal changes were kept; resolve the conflict in %s", err, s.runner.Dir())
+	if reloaded {
+		s.fireReload()
 	}
 	return nil
 }
 
-// prepare re-asserts the per-clone git settings the driver needs. It is cheap
-// and idempotent, and it is what makes a clone on a second machine work without
-// running `sync init` there.
-func (s *Service) prepare() error {
+func (s *Service) pullUnlocked() (bool, error) {
+	// Fetch is network-only and does not touch the working tree.
+	if err := s.runner.Fetch(s.remote, s.branch); err != nil {
+		s.logf("fetch failed: %v", err)
+		return false, nil
+	}
+
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
+
+	remoteRef := s.remote + "/" + s.branch
+	if !s.runner.RefExists(remoteRef) || !s.runner.HasCommits() {
+		return false, nil
+	}
+	before := s.runner.HeadCommit()
+	if err := s.runner.Merge(remoteRef); err != nil {
+		return false, fmt.Errorf("%w\nlocal changes were kept; resolve the conflict in %s", err, s.runner.Dir())
+	}
+	after := s.runner.HeadCommit()
+	return before != after, nil
+}
+
+func (s *Service) prepareLocked() error {
 	if err := s.runner.Auth().Check(); err != nil {
 		return err
 	}
@@ -237,8 +308,45 @@ func (s *Service) prepare() error {
 	return EnsureMergeAttribute(s.runner.Dir())
 }
 
-// AheadBehind reports the local/remote divergence for `sync status`.
+func (s *Service) markSynced(targetSeq uint64) {
+	s.mu.Lock()
+	if targetSeq > s.pushedSeq {
+		s.pushedSeq = targetSeq
+	}
+	if s.dirtySeq > s.pushedSeq {
+		s.status.State = StatePending
+		s.status.Message = ""
+		if s.autoPush && s.timer == nil {
+			s.timer = time.AfterFunc(s.debounce, func() {
+				if err := s.Sync(); err != nil {
+					s.logf("background sync failed: %v", err)
+				}
+			})
+		}
+	} else {
+		s.status = Status{State: StateIdle, LastPush: time.Now()}
+	}
+	status := s.status
+	onStatus := s.onStatusChange
+	s.mu.Unlock()
+
+	if onStatus != nil {
+		onStatus(status)
+	}
+}
+
+func (s *Service) fireReload() {
+	s.mu.Lock()
+	cb := s.onReload
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
 func (s *Service) AheadBehind() (ahead, behind int, err error) {
+	s.workMu.Lock()
+	defer s.workMu.Unlock()
 	if !s.runner.HasCommits() {
 		return 0, 0, nil
 	}
@@ -247,20 +355,28 @@ func (s *Service) AheadBehind() (ahead, behind int, err error) {
 
 func (s *Service) setStatus(state State, message string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.status.State = state
 	s.status.Message = message
+	status := s.status
+	onStatus := s.onStatusChange
+	s.mu.Unlock()
+	if onStatus != nil {
+		onStatus(status)
+	}
 }
 
-// fail records the error for the UI and appends it to the sync log. Task
-// operations themselves are never failed because of sync trouble.
 func (s *Service) fail(stage string, err error) {
 	message := s.runner.Auth().Scrub(fmt.Sprintf("%s: %v", stage, err))
 	s.mu.Lock()
 	s.status.State = StateError
 	s.status.Message = message
+	status := s.status
+	onStatus := s.onStatusChange
 	s.mu.Unlock()
 	s.logf("%s", message)
+	if onStatus != nil {
+		onStatus(status)
+	}
 }
 
 func (s *Service) logf(format string, args ...any) {
@@ -279,8 +395,8 @@ func (s *Service) logf(format string, args ...any) {
 	fmt.Fprintf(file, "%s %s\n", time.Now().Format(time.RFC3339), line)
 }
 
-// EnsureMergeAttribute writes the .gitattributes entry that routes tasks.jsonl
-// to the lazytodo merge driver, leaving any other entries alone.
+// EnsureMergeAttribute writes the .gitattributes entries routing tasks.jsonl
+// and settings.json to lazytodo's merge drivers.
 func EnsureMergeAttribute(dir string) error {
 	path := filepath.Join(dir, ".gitattributes")
 	existing, err := os.ReadFile(path)
@@ -288,15 +404,27 @@ func EnsureMergeAttribute(dir string) error {
 		return fmt.Errorf("read .gitattributes: %w", err)
 	}
 	contents := string(existing)
-	for line := range strings.SplitSeq(contents, "\n") {
-		if strings.TrimSpace(line) == MergeAttribute {
-			return nil
+	hasLine := func(target string) bool {
+		for line := range strings.SplitSeq(contents, "\n") {
+			if strings.TrimSpace(line) == target {
+				return true
+			}
+		}
+		return false
+	}
+	changed := false
+	for _, attr := range []string{MergeAttribute, SettingsMergeAttribute} {
+		if !hasLine(attr) {
+			if contents != "" && !strings.HasSuffix(contents, "\n") {
+				contents += "\n"
+			}
+			contents += attr + "\n"
+			changed = true
 		}
 	}
-	if contents != "" && !strings.HasSuffix(contents, "\n") {
-		contents += "\n"
+	if !changed {
+		return nil
 	}
-	contents += MergeAttribute + "\n"
 	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
 		return fmt.Errorf("write .gitattributes: %w", err)
 	}

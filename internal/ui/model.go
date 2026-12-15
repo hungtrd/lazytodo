@@ -4,8 +4,8 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/hungtrd/lazytodo/internal/app"
 	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/task"
 )
 
 type uiMode int
@@ -25,7 +25,7 @@ type Model struct {
 	width  int
 	height int
 
-	svc *task.Service
+	svc *app.Engine
 
 	tasksByStatus map[domain.TaskStatus][]domain.Task
 	selectedIdx   map[domain.TaskStatus]int
@@ -39,11 +39,11 @@ type Model struct {
 	styles   uiStyles
 }
 
-func InitialModel(svc *task.Service) Model {
+func InitialModel(svc *app.Engine) Model {
 	return initialModel(svc, lipgloss.DefaultRenderer())
 }
 
-func initialModel(svc *task.Service, renderer *lipgloss.Renderer) Model {
+func initialModel(svc *app.Engine, renderer *lipgloss.Renderer) Model {
 	ti := textinput.New()
 	ti.Placeholder = "Task content..."
 	ti.Prompt = "➤ "

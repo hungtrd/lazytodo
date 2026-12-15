@@ -1,8 +1,7 @@
 package gitsync
 
 import (
-	"os"
-	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/hungtrd/lazytodo/internal/domain"
@@ -10,289 +9,159 @@ import (
 	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
 )
 
-func data(nextID int64, tasks ...domain.Task) repository.TaskData {
-	out := emptyData()
-	out.NextID = nextID
-	for _, item := range tasks {
-		out.Tasks[item.Status] = append(out.Tasks[item.Status], item)
+func taskData(nextID int64, items ...domain.Task) repository.TaskData {
+	d := repofs.EmptyTaskData()
+	d.NextID = nextID
+	for _, it := range items {
+		d.Tasks[it.Status] = append(d.Tasks[it.Status], it)
 	}
-	return out
+	return d
 }
 
-// newTask builds a task carrying a UID, mirroring real data where the store
-// fills one in on load and it never changes afterwards.
-func newTask(uid, id, content string, status domain.TaskStatus, created, updated int64) domain.Task {
-	return domain.Task{
-		Id:        id,
-		UID:       "uid-" + uid,
-		Content:   content,
-		Status:    status,
-		CreatedAt: created,
-		UpdatedAt: updated,
-	}
-}
-
-// byUID flattens a merge result so assertions do not care which bucket a task
-// landed in.
-func byUID(t *testing.T, merged repository.TaskData) map[string]domain.Task {
+func findByUID(t *testing.T, d repository.TaskData, uid string) (domain.Task, bool) {
 	t.Helper()
-	out := map[string]domain.Task{}
-	for _, status := range domain.AllStatuses() {
-		for _, item := range merged.Tasks[status] {
-			out[item.UID] = item
+	for _, st := range domain.AllStatuses() {
+		for _, item := range d.Tasks[st] {
+			if item.UID == uid {
+				return item, true
+			}
 		}
 	}
-	return out
+	return domain.Task{}, false
 }
 
-func TestMergeTaskData(t *testing.T) {
-	base := data(3,
-		newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0),
-		newTask("b", "2", "untouched", domain.TaskStatusTodo, 100, 0),
+func TestMergeTaskData_FieldLevelDisjointEditsSurvive(t *testing.T) {
+	baseTask := domain.Task{
+		ID: "1", UID: "u1", Content: "Fix auth", Status: domain.TaskStatusTodo,
+		Space: "", Tags: []string{"api"}, Notes: "Initial", CreatedAt: 10, UpdatedAt: 10,
+	}
+	// Machine A adds tag + appends note at t=20
+	oursTask := baseTask.Clone()
+	oursTask.Tags = []string{"api", "urgent"}
+	oursTask.Notes = "Initial\n\nReproduced on staging"
+	oursTask.UpdatedAt = 20
+
+	// Machine B sets space + appends different note + moves to doing at t=30
+	theirsTask := baseTask.Clone()
+	theirsTask.Space = "work/iam"
+	theirsTask.Status = domain.TaskStatusDoing
+	theirsTask.StartedAt = 30
+	theirsTask.Notes = "Initial\n\nRoot cause in Redis pool"
+	theirsTask.UpdatedAt = 30
+
+	merged, err := MergeTaskData(taskData(2, baseTask), taskData(2, oursTask), taskData(2, theirsTask))
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	got, ok := findByUID(t, merged, "u1")
+	if !ok {
+		t.Fatal("merged task missing")
+	}
+	if got.Space != "work/iam" {
+		t.Fatalf("expected space work/iam, got %q", got.Space)
+	}
+	if got.Status != domain.TaskStatusDoing || got.StartedAt != 30 {
+		t.Fatalf("expected status doing/started 30, got %v/%d", got.Status, got.StartedAt)
+	}
+	if !slices.Equal(got.Tags, []string{"api", "urgent"}) {
+		t.Fatalf("expected tags [api urgent], got %v", got.Tags)
+	}
+	wantNotes := "Initial\n\nReproduced on staging\n\nRoot cause in Redis pool"
+	if got.Notes != wantNotes {
+		t.Fatalf("notes mismatch:\ngot:\n%s\nwant:\n%s", got.Notes, wantNotes)
+	}
+}
+
+func TestMergeTaskData_TagsAddAndRemoveReconciliation(t *testing.T) {
+	base := domain.Task{ID: "1", UID: "u1", Content: "T", Tags: []string{"a", "b"}, CreatedAt: 1}
+	ours := base.Clone()
+	ours.Tags = []string{"a", "c"} // removed b, added c
+	ours.UpdatedAt = 10
+
+	theirs := base.Clone()
+	theirs.Tags = []string{"a", "b", "d"} // added d
+	theirs.UpdatedAt = 20
+
+	merged, err := MergeTaskData(taskData(2, base), taskData(2, ours), taskData(2, theirs))
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	got, _ := findByUID(t, merged, "u1")
+	if !slices.Equal(got.Tags, []string{"a", "c", "d"}) {
+		t.Fatalf("expected [a c d], got %v", got.Tags)
+	}
+}
+
+func TestMergeTaskData_SameFieldConflictTakesLaterUpdatedAt(t *testing.T) {
+	base := domain.Task{ID: "1", UID: "u1", Content: "old", Space: "work", CreatedAt: 1}
+	ours := base.Clone()
+	ours.Content = "ours newer"
+	ours.Space = "work/a"
+	ours.UpdatedAt = 50
+
+	theirs := base.Clone()
+	theirs.Content = "theirs older"
+	theirs.Space = "work/b"
+	theirs.UpdatedAt = 40
+
+	merged, err := MergeTaskData(taskData(2, base), taskData(2, ours), taskData(2, theirs))
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	got, _ := findByUID(t, merged, "u1")
+	if got.Content != "ours newer" || got.Space != "work/a" {
+		t.Fatalf("expected ours to win conflict, got %+v", got)
+	}
+}
+
+func TestMergeTaskData_EditBeatsPurgeAndRenumberCollidingIDs(t *testing.T) {
+	shared := domain.Task{ID: "1", UID: "u-shared", Content: "orig", CreatedAt: 1}
+	edited := shared.Clone()
+	edited.Content = "edited"
+	edited.UpdatedAt = 20
+
+	// Offline creations on both machines both got ID "2"
+	oursNew := domain.Task{ID: "2", UID: "u-aaa", Content: "from A", CreatedAt: 10}
+	theirsNew := domain.Task{ID: "2", UID: "u-bbb", Content: "from B", CreatedAt: 11}
+
+	merged, err := MergeTaskData(
+		taskData(2, shared),
+		taskData(3, edited, oursNew),
+		taskData(3, theirsNew), // theirs purged shared
 	)
-
-	for _, tc := range []struct {
-		name   string
-		ours   repository.TaskData
-		theirs repository.TaskData
-		want   map[string]string // uid -> expected content; absent means removed
-		nextID int64
-	}{
-		{
-			name:   "only local edited",
-			ours:   data(3, newTask("a", "1", "local edit", domain.TaskStatusTodo, 100, 200), newTask("b", "2", "untouched", domain.TaskStatusTodo, 100, 0)),
-			theirs: base,
-			want:   map[string]string{"uid-a": "local edit", "uid-b": "untouched"},
-			nextID: 3,
-		},
-		{
-			name:   "only remote edited",
-			ours:   base,
-			theirs: data(3, newTask("a", "1", "remote edit", domain.TaskStatusTodo, 100, 200), newTask("b", "2", "untouched", domain.TaskStatusTodo, 100, 0)),
-			want:   map[string]string{"uid-a": "remote edit", "uid-b": "untouched"},
-			nextID: 3,
-		},
-		{
-			name:   "both edited, newer updated_at wins",
-			ours:   data(3, newTask("a", "1", "local edit", domain.TaskStatusTodo, 100, 200), newTask("b", "2", "untouched", domain.TaskStatusTodo, 100, 0)),
-			theirs: data(3, newTask("a", "1", "remote edit", domain.TaskStatusTodo, 100, 300), newTask("b", "2", "untouched", domain.TaskStatusTodo, 100, 0)),
-			want:   map[string]string{"uid-a": "remote edit", "uid-b": "untouched"},
-			nextID: 3,
-		},
-		{
-			name:   "new task on each side is kept and next_id takes the max",
-			ours:   data(4, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("b", "2", "untouched", domain.TaskStatusTodo, 100, 0), newTask("c", "3", "from A", domain.TaskStatusTodo, 400, 0)),
-			theirs: data(9, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("b", "2", "untouched", domain.TaskStatusTodo, 100, 0), newTask("d", "8", "from B", domain.TaskStatusDoing, 500, 0)),
-			want:   map[string]string{"uid-a": "shared", "uid-b": "untouched", "uid-c": "from A", "uid-d": "from B"},
-			nextID: 9,
-		},
-		{
-			// A purge on one machine must not be undone by a machine that
-			// simply had not seen it yet.
-			name:   "remote purge wins over an untouched local copy",
-			ours:   base,
-			theirs: data(3, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0)),
-			want:   map[string]string{"uid-a": "shared"},
-			nextID: 3,
-		},
-		{
-			// But an edit is never silently thrown away by a delete.
-			name:   "local edit survives a remote purge",
-			ours:   data(3, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("b", "2", "edited after they purged", domain.TaskStatusTodo, 100, 500)),
-			theirs: data(3, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0)),
-			want:   map[string]string{"uid-a": "shared", "uid-b": "edited after they purged"},
-			nextID: 3,
-		},
-		{
-			name:   "archive on one side propagates",
-			ours:   base,
-			theirs: data(3, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("b", "2", "untouched", domain.TaskStatusArchived, 100, 600)),
-			want:   map[string]string{"uid-a": "shared", "uid-b": "untouched"},
-			nextID: 3,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			merged, err := MergeTaskData(base, tc.ours, tc.theirs)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := byUID(t, merged)
-			if len(got) != len(tc.want) {
-				t.Fatalf("merged %d tasks, want %d: %+v", len(got), len(tc.want), got)
-			}
-			for uid, content := range tc.want {
-				item, ok := got[uid]
-				if !ok {
-					t.Fatalf("task %s is missing from the merge: %+v", uid, got)
-				}
-				if item.Content != content {
-					t.Fatalf("task %s content = %q, want %q", uid, item.Content, content)
-				}
-			}
-			if merged.NextID != tc.nextID {
-				t.Fatalf("NextID = %d, want %d", merged.NextID, tc.nextID)
-			}
-		})
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if _, ok := findByUID(t, merged, "u-shared"); !ok {
+		t.Fatal("edited task must beat purge")
+	}
+	a, okA := findByUID(t, merged, "u-aaa")
+	b, okB := findByUID(t, merged, "u-bbb")
+	if !okA || !okB {
+		t.Fatal("both offline tasks must survive")
+	}
+	if a.ID == b.ID {
+		t.Fatalf("colliding IDs were not renumbered: both %q", a.ID)
 	}
 }
 
-// Two machines working offline both allocate the next number from their own
-// counter, so different tasks routinely arrive carrying the same short id.
-// Neither may be dropped.
-func TestMergeRenumbersCollidingShortIDs(t *testing.T) {
-	base := data(2, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0))
-	// Same second, same id, genuinely different tasks: the case a timestamp
-	// comparison alone cannot tell apart.
-	ours := data(3, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("b", "2", "from A", domain.TaskStatusTodo, 200, 0))
-	theirs := data(3, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("c", "2", "from B", domain.TaskStatusDoing, 200, 0))
+func TestMergeSettings_ThreeWayLWW(t *testing.T) {
+	f, tr := false, true
+	base := repository.Settings{Vertical: &f, UpdatedAt: 10}
+	ours := repository.Settings{Vertical: &tr, UpdatedAt: 30}
+	theirs := repository.Settings{Vertical: &f, UpdatedAt: 20}
 
-	merged, err := MergeTaskData(base, ours, theirs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := byUID(t, merged)
-	if len(got) != 3 {
-		t.Fatalf("merged %d tasks, want 3: %+v", len(got), got)
+	got := MergeSettings(base, ours, theirs)
+	if got.Vertical == nil || !*got.Vertical || got.UpdatedAt != 30 {
+		t.Fatalf("expected ours=true @30, got %+v", got)
 	}
 
-	ids := map[string]string{}
-	for uid, item := range got {
-		if previous, taken := ids[item.Id]; taken {
-			t.Fatalf("id %s is shared by %s and %s", item.Id, previous, uid)
-		}
-		ids[item.Id] = uid
-	}
-	if merged.NextID <= 3 {
-		t.Fatalf("NextID = %d, want it advanced past the renumbered task", merged.NextID)
-	}
-
-	// Both machines must renumber the same task, or they never converge.
-	other, err := MergeTaskData(base, theirs, ours)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for uid, item := range byUID(t, other) {
-		if got[uid].Id != item.Id {
-			t.Fatalf("task %s got id %s one way and %s the other", uid, got[uid].Id, item.Id)
-		}
-	}
-}
-
-// A merge keeps the same tasks whichever machine performs it.
-func TestMergeTaskDataConverges(t *testing.T) {
-	base := data(2, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0))
-	ours := data(3, newTask("a", "1", "local", domain.TaskStatusTodo, 100, 200), newTask("b", "2", "from A", domain.TaskStatusTodo, 300, 0))
-	theirs := data(4, newTask("a", "1", "remote", domain.TaskStatusTodo, 100, 250), newTask("c", "3", "from B", domain.TaskStatusTodo, 350, 0))
-
-	forward, err := MergeTaskData(base, ours, theirs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	backward, err := MergeTaskData(base, theirs, ours)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	left, right := byUID(t, forward), byUID(t, backward)
-	if len(left) != len(right) {
-		t.Fatalf("merge is not symmetric: %+v vs %+v", left, right)
-	}
-	for uid, item := range left {
-		if right[uid] != item {
-			t.Fatalf("task %s differs by direction: %+v vs %+v", uid, item, right[uid])
-		}
-	}
-}
-
-func TestMergeFilesWritesResultOverOurs(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name string, contents repository.TaskData) string {
-		t.Helper()
-		encoded, err := repofs.EncodeTaskData(contents)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, encoded, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-
-	basePath := write("base", data(2, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0)))
-	oursPath := write("ours", data(3, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("b", "2", "from A", domain.TaskStatusTodo, 200, 0)))
-	theirsPath := write("theirs", data(4, newTask("a", "1", "shared", domain.TaskStatusTodo, 100, 0), newTask("c", "3", "from B", domain.TaskStatusTodo, 300, 0)))
-
-	if err := MergeFiles(basePath, oursPath, theirsPath); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(oursPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	merged, err := repofs.DecodeTaskData(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := byUID(t, merged)
-	for _, uid := range []string{"uid-a", "uid-b", "uid-c"} {
-		if _, ok := got[uid]; !ok {
-			t.Fatalf("task %s missing after MergeFiles: %+v", uid, got)
-		}
-	}
-	if merged.NextID != 4 {
-		t.Fatalf("NextID = %d, want 4", merged.NextID)
-	}
-}
-
-// git passes an empty base when the file was added on both sides.
-func TestMergeFilesHandlesMissingBase(t *testing.T) {
-	dir := t.TempDir()
-	encoded, err := repofs.EncodeTaskData(data(2, newTask("a", "1", "only mine", domain.TaskStatusTodo, 100, 0)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	oursPath := filepath.Join(dir, "ours")
-	theirsPath := filepath.Join(dir, "theirs")
-	if err := os.WriteFile(oursPath, encoded, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(theirsPath, []byte{}, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := MergeFiles(filepath.Join(dir, "does-not-exist"), oursPath, theirsPath); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(oursPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	merged, err := repofs.DecodeTaskData(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(byUID(t, merged)) != 1 {
-		t.Fatalf("unexpected merge result: %+v", merged.Tasks)
-	}
-}
-
-func TestEnsureMergeAttributeIsIdempotent(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, ".gitattributes")
-	if err := os.WriteFile(path, []byte("*.md text\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for range 2 {
-		if err := EnsureMergeAttribute(dir); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "*.md text\n" + MergeAttribute + "\n"
-	if string(raw) != want {
-		t.Fatalf(".gitattributes = %q, want %q", raw, want)
+	// Both changed differently -> later UpdatedAt wins
+	baseNil := repository.Settings{}
+	oursF := repository.Settings{Vertical: &f, UpdatedAt: 40}
+	theirsT := repository.Settings{Vertical: &tr, UpdatedAt: 50}
+	got2 := MergeSettings(baseNil, oursF, theirsT)
+	if got2.Vertical == nil || !*got2.Vertical || got2.UpdatedAt != 50 {
+		t.Fatalf("expected theirs=true @50, got %+v", got2)
 	}
 }

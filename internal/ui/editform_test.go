@@ -43,7 +43,7 @@ func send(m editModel, keys ...string) editModel {
 }
 
 func TestEditFormProducesPatchForChangedFieldsOnly(t *testing.T) {
-	item := domain.Task{Id: "1", Content: "original", Status: domain.TaskStatusTodo}
+	item := domain.Task{ID: "1", Content: "original", Status: domain.TaskStatusTodo}
 	m := send(newTestEditModel(item), "tab", "right", "tab", " ", "ctrl+s")
 
 	if !m.saved {
@@ -68,7 +68,7 @@ func TestEditFormProducesPatchForChangedFieldsOnly(t *testing.T) {
 }
 
 func TestEditFormReportsNoChangeWhenUntouched(t *testing.T) {
-	item := domain.Task{Id: "1", Content: "original", Status: domain.TaskStatusDoing, IsStarred: true}
+	item := domain.Task{ID: "1", Content: "original", Status: domain.TaskStatusDoing, IsStarred: true}
 	_, changed, err := send(newTestEditModel(item), "ctrl+s").patch()
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestEditFormReportsNoChangeWhenUntouched(t *testing.T) {
 }
 
 func TestEditFormCancels(t *testing.T) {
-	m := send(newTestEditModel(domain.Task{Id: "1", Content: "original"}), "esc")
+	m := send(newTestEditModel(domain.Task{ID: "1", Content: "original"}), "esc")
 	if !m.cancelled || m.saved {
 		t.Fatalf("esc did not cancel: cancelled=%t saved=%t", m.cancelled, m.saved)
 	}
@@ -88,7 +88,7 @@ func TestEditFormCancels(t *testing.T) {
 // The content area has to keep every printable key, including enter, so that
 // multi-line editing works.
 func TestEditFormContentFieldConsumesTypingAndEnter(t *testing.T) {
-	m := send(newTestEditModel(domain.Task{Id: "1", Content: "line"}), "enter", "x")
+	m := send(newTestEditModel(domain.Task{ID: "1", Content: "line"}), "enter", "x")
 	if m.saved {
 		t.Fatal("enter saved while the content field was focused")
 	}
@@ -99,14 +99,14 @@ func TestEditFormContentFieldConsumesTypingAndEnter(t *testing.T) {
 
 // Enter is a shortcut for save once focus has left the content area.
 func TestEditFormEnterSavesOutsideContent(t *testing.T) {
-	m := send(newTestEditModel(domain.Task{Id: "1", Content: "line"}), "tab", "enter")
+	m := send(newTestEditModel(domain.Task{ID: "1", Content: "line"}), "tab", "enter")
 	if !m.saved {
 		t.Fatal("enter did not save from the status field")
 	}
 }
 
 func TestEditFormRejectsEmptyContent(t *testing.T) {
-	m := newTestEditModel(domain.Task{Id: "1", Content: "original"})
+	m := newTestEditModel(domain.Task{ID: "1", Content: "original"})
 	m.content.SetValue("   ")
 	if _, _, err := m.patch(); err == nil {
 		t.Fatal("expected an empty-content error")
@@ -114,7 +114,7 @@ func TestEditFormRejectsEmptyContent(t *testing.T) {
 }
 
 func TestEditFormStatusCyclesThroughArchived(t *testing.T) {
-	m := newTestEditModel(domain.Task{Id: "1", Content: "x", Status: domain.TaskStatusDone})
+	m := newTestEditModel(domain.Task{ID: "1", Content: "x", Status: domain.TaskStatusDone})
 	m = send(m, "tab", "right")
 	if m.status != domain.TaskStatusArchived {
 		t.Fatalf("status = %v, want archived", m.status)

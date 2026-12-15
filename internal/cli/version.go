@@ -69,9 +69,8 @@ func shortCommit(revision string) string {
 	return revision[:7]
 }
 
-func newVersionCommand() *cobra.Command {
+func (a *cliApp) newVersionCommand() *cobra.Command {
 	var verbose bool
-	var jsonOutput bool
 	cmd := &cobra.Command{
 		Use:   "version",
 		Short: "Show the installed lazytodo version",
@@ -83,7 +82,7 @@ func newVersionCommand() *cobra.Command {
 			out := cmd.OutOrStdout()
 			// JSON always carries every field: --verbose is about what a person
 			// wants to read, not about what a consumer can parse.
-			if jsonOutput {
+			if a.jsonOutput {
 				return writeJSON(out, resolved)
 			}
 			fmt.Fprintf(out, "lazytodo %s\n", resolved.Version)
@@ -102,6 +101,5 @@ func newVersionCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&verbose, "verbose", false, "include commit, build date and Go version")
-	cmd.Flags().BoolVar(&jsonOutput, "json", false, "output JSON")
 	return cmd
 }

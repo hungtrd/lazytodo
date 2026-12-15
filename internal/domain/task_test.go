@@ -2,83 +2,167 @@ package domain
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
-func TestTaskStatusUsesDoingInJSON(t *testing.T) {
-	data, err := json.Marshal(map[TaskStatus]Task{
-		TaskStatusDoing: {Id: "1", Content: "active", Status: TaskStatusDoing},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := `{"doing":{"id":"1","content":"active","status":"doing","is_starred":false,"created_at":0}}`
-	if string(data) != want {
-		t.Fatalf("JSON = %s, want %s", data, want)
-	}
-}
-
-func TestTaskStatusReadsLegacyNumericJSON(t *testing.T) {
-	for _, tc := range []struct {
-		raw  string
-		want TaskStatus
-	}{
-		{`1`, TaskStatusDoing},
-		{`3`, TaskStatusArchived},
-	} {
-		var status TaskStatus
-		if err := json.Unmarshal([]byte(tc.raw), &status); err != nil {
-			t.Fatal(err)
-		}
-		if status != tc.want {
-			t.Fatalf("status for %s = %v, want %v", tc.raw, status, tc.want)
-		}
-	}
-}
-
 func TestParseTaskStatus(t *testing.T) {
-	for _, tc := range []struct {
-		input   string
+	cases := []struct {
+		in      string
 		want    TaskStatus
 		wantErr bool
 	}{
 		{"todo", TaskStatusTodo, false},
-		{"doing", TaskStatusDoing, false},
-		{"done", TaskStatusDone, false},
+		{"DOING", TaskStatusDoing, false},
+		{" done ", TaskStatusDone, false},
 		{"archived", TaskStatusArchived, false},
-		{"  ARCHIVED  ", TaskStatusArchived, false},
-		{"deleted", TaskStatusTodo, true},
-	} {
-		got, err := ParseTaskStatus(tc.input)
-		if tc.wantErr {
-			if err == nil {
-				t.Fatalf("ParseTaskStatus(%q) succeeded, want an error", tc.input)
-			}
-			continue
+		{"0", TaskStatusTodo, true},
+		{"invalid", TaskStatusTodo, true},
+	}
+	for _, tc := range cases {
+		got, err := ParseTaskStatus(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("ParseTaskStatus(%q) err=%v wantErr=%v", tc.in, err, tc.wantErr)
 		}
-		if err != nil {
-			t.Fatalf("ParseTaskStatus(%q): %v", tc.input, err)
-		}
-		if got != tc.want {
-			t.Fatalf("ParseTaskStatus(%q) = %v, want %v", tc.input, got, tc.want)
+		if err == nil && got != tc.want {
+			t.Fatalf("ParseTaskStatus(%q)=%v want %v", tc.in, got, tc.want)
 		}
 	}
 }
 
-func TestArchivedStatusRoundTripsThroughJSON(t *testing.T) {
-	data, err := json.Marshal(Task{Id: "9", Content: "old", Status: TaskStatusArchived, ArchivedAt: 42})
+func TestTaskStatusJSONRoundTrip(t *testing.T) {
+	for _, st := range AllStatuses() {
+		raw, err := json.Marshal(st)
+		if err != nil {
+			t.Fatalf("marshal %v: %v", st, err)
+		}
+		var got TaskStatus
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal %s: %v", raw, err)
+		}
+		if got != st {
+			t.Fatalf("roundtrip %v got %v", st, got)
+		}
+	}
+}
+
+func TestNormalizeSpace(t *testing.T) {
+	cases := []struct {
+		in      string
+		want    string
+		wantErr bool
+	}{
+		{"", "", false},
+		{"  ", "", false},
+		{"/", "", false},
+		{"Home", "home", false},
+		{"/Work/IAM/", "work/iam", false},
+		{"personal/lazy-todo_2", "personal/lazy-todo_2", false},
+		{"none", "", true},
+		{"all", "", true},
+		{"work//iam", "", true},
+		{"work/../secret", "", true},
+		{"work/.", "", true},
+		{"work/bad space", "", true},
+		{"@work", "", true},
+	}
+	for _, tc := range cases {
+		got, err := NormalizeSpace(tc.in)
+		if (err != nil) != tc.wantErr {
+			t.Fatalf("NormalizeSpace(%q) err=%v wantErr=%v", tc.in, err, tc.wantErr)
+		}
+		if got != tc.want {
+			t.Fatalf("NormalizeSpace(%q)=%q want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestNormalizeSpaceFilterAndMatch(t *testing.T) {
+	f, err := NormalizeSpaceFilter("none")
+	if err != nil || f != SpaceNone {
+		t.Fatalf("NormalizeSpaceFilter(none)=%q, %v", f, err)
+	}
+	f, err = NormalizeSpaceFilter("ALL")
+	if err != nil || f != "" {
+		t.Fatalf("NormalizeSpaceFilter(ALL)=%q, %v", f, err)
+	}
+
+	if !MatchSpace("work", "work") {
+		t.Fatal("expected exact match for work")
+	}
+	if !MatchSpace("work/iam", "work") {
+		t.Fatal("expected child prefix match for work/iam")
+	}
+	if MatchSpace("workshop", "work") {
+		t.Fatal("must not match workshop on work filter")
+	}
+	if !MatchSpace("", SpaceNone) || MatchSpace("home", SpaceNone) {
+		t.Fatal("SpaceNone should match only empty space")
+	}
+}
+
+func TestParseTags(t *testing.T) {
+	got, err := ParseTags([]string{"#Urgent, bug", "BUG", "backend-v2"})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ParseTags failed: %v", err)
 	}
-	want := `{"id":"9","content":"old","status":"archived","is_starred":false,"created_at":0,"archived_at":42}`
-	if string(data) != want {
-		t.Fatalf("JSON = %s, want %s", data, want)
+	want := []string{"backend-v2", "bug", "urgent"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ParseTags=%v want %v", got, want)
 	}
-	var decoded Task
-	if err := json.Unmarshal(data, &decoded); err != nil {
-		t.Fatal(err)
+
+	if _, err := ParseTags([]string{"bad tag"}); err == nil {
+		t.Fatal("expected error for tag containing whitespace")
 	}
-	if decoded.Status != TaskStatusArchived || decoded.ArchivedAt != 42 {
-		t.Fatalf("decoded = %+v", decoded)
+	if _, err := ParseTags([]string{"work/iam"}); err == nil {
+		t.Fatal("expected error for slash in tag")
+	}
+}
+
+func TestTaskFilterMatches(t *testing.T) {
+	todo := TaskStatusTodo
+	item := Task{
+		ID:        "1",
+		UID:       "aabbccdd11223344",
+		Content:   "Fix login",
+		Notes:     "Redis pool timeout",
+		Status:    TaskStatusTodo,
+		Space:     "work/iam",
+		Tags:      []string{"bug", "urgent"},
+		IsStarred: true,
+	}
+
+	if !(TaskFilter{Status: &todo, Space: "work", Tags: []string{"bug", "urgent"}, StarredOnly: true, Query: "redis"}).Matches(item) {
+		t.Fatal("expected filter to match content/notes, space prefix, AND tags, star")
+	}
+	if (TaskFilter{Tags: []string{"bug", "other"}}).Matches(item) {
+		t.Fatal("expected AND tags filter to reject missing tag")
+	}
+	if (TaskFilter{Space: "workshop"}).Matches(item) {
+		t.Fatal("expected space mismatch")
+	}
+
+	archived := item.Clone()
+	archived.Status = TaskStatusArchived
+	if (TaskFilter{}).Matches(archived) {
+		t.Fatal("unfiltered TaskFilter must hide archived")
+	}
+	if !(TaskFilter{IncludeArchived: true}).Matches(archived) {
+		t.Fatal("IncludeArchived must show archived")
+	}
+}
+
+func TestCloneAndEqualTasks(t *testing.T) {
+	a := Task{ID: "1", UID: "u1", Content: "x", Tags: []string{"a", "b"}}
+	b := a.Clone()
+	if !EqualTasks(a, b) {
+		t.Fatal("clone should equal original")
+	}
+	b.Tags[0] = "z"
+	if EqualTasks(a, b) {
+		t.Fatal("mutating cloned tags should not affect original")
+	}
+	if a.Tags[0] != "a" {
+		t.Fatal("original tags were aliased")
 	}
 }

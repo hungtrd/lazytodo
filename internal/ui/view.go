@@ -5,7 +5,6 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/task"
 )
 
 func (m Model) View() string {
@@ -92,11 +91,11 @@ func (m Model) View() string {
 
 func (m Model) renderItems(status domain.TaskStatus) []string {
 	list := append([]domain.Task(nil), m.tasksByStatus[status]...)
-	order := task.SortedOrder(list)
+	order := domain.SortedOrder(list)
 
 	indexInOriginal := func(tk domain.Task) int {
 		for i, t := range m.tasksByStatus[status] {
-			if t.Id == tk.Id {
+			if t.ID == tk.ID {
 				return i
 			}
 		}
