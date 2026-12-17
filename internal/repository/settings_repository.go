@@ -1,13 +1,10 @@
 package repository
 
-// Settings holds preferences that live beside the task data rather than in the
-// machine-local config, so they travel with it when the storage root is a git
-// repository.
+// Settings holds preferences that live beside the task store so they travel
+// with the sync repository.
 type Settings struct {
-	// Vertical is nil until the user first sets a layout, which lets callers
-	// distinguish "not chosen yet" from "explicitly horizontal" and seed the
-	// value from the legacy config only once.
-	Vertical *bool `json:"vertical,omitempty"`
+	Vertical  *bool `json:"vertical,omitempty"`
+	UpdatedAt int64 `json:"updated_at,omitempty"`
 }
 
 type SettingsRepository interface {

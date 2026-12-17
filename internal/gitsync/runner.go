@@ -5,13 +5,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
 
-// Runner executes git in a fixed directory. Shelling out to the user's own git
-// keeps SSH agents, credential helpers, commit signing and ~/.gitconfig working
-// without lazytodo reimplementing any of it.
+// Runner executes git in a fixed directory. Local commands never receive the
+// auth token in their environment; only network commands do.
 type Runner struct {
 	dir  string
 	auth Auth
@@ -23,30 +23,31 @@ func (r *Runner) Dir() string { return r.dir }
 
 func (r *Runner) Auth() Auth { return r.auth }
 
-// Available reports whether a git binary is on PATH.
 func Available() bool {
 	_, err := exec.LookPath("git")
 	return err == nil
 }
 
-// run executes a local git command. Network commands go through runNetwork so
-// that credentials are only ever attached where they are needed.
 func (r *Runner) run(args ...string) (string, error) {
-	return r.exec(nil, args)
+	return r.exec(nil, args, false)
 }
 
 func (r *Runner) runNetwork(args ...string) (string, error) {
-	return r.exec(r.auth.Args(), args)
+	return r.exec(r.auth.Args(), args, true)
 }
 
-func (r *Runner) exec(prefix []string, args []string) (string, error) {
+func (r *Runner) exec(prefix []string, args []string, network bool) (string, error) {
 	full := make([]string, 0, len(prefix)+len(args))
 	full = append(full, prefix...)
 	full = append(full, args...)
 
 	cmd := exec.Command("git", full...)
 	cmd.Dir = r.dir
-	cmd.Env = append(os.Environ(), r.auth.Env()...)
+	if network && r.auth.Mode == AuthToken {
+		cmd.Env = append(os.Environ(), r.auth.Env()...)
+	} else {
+		cmd.Env = append(stripTokenEnv(os.Environ(), r.auth.TokenEnv), r.auth.LocalEnv()...)
+	}
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -62,13 +63,100 @@ func (r *Runner) exec(prefix []string, args []string) (string, error) {
 	return strings.TrimSpace(stdout.String()), nil
 }
 
-func (r *Runner) IsRepo() bool {
-	out, err := r.run("rev-parse", "--is-inside-work-tree")
-	return err == nil && out == "true"
+func stripTokenEnv(env []string, tokenEnv string) []string {
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == childTokenEnv || key == childUserEnv || (tokenEnv != "" && key == tokenEnv) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
-// Init creates a repository whose initial branch is the configured one, using
-// symbolic-ref rather than `init -b` so older git versions keep working.
+// TopLevel returns the git work-tree root containing r.dir, if any.
+func (r *Runner) TopLevel() (string, error) {
+	return r.run("rev-parse", "--show-toplevel")
+}
+
+// IsRepoRoot reports whether r.dir itself is the exact top-level root of a git
+// repository (not merely a subdirectory inside a parent repository).
+func (r *Runner) IsRepoRoot() bool {
+	if _, err := os.Stat(r.dir); err != nil {
+		return false
+	}
+	top, err := r.TopLevel()
+	if err != nil || top == "" {
+		return false
+	}
+	return samePath(top, r.dir)
+}
+
+// IsInsideOtherRepo reports whether r.dir (or its nearest existing ancestor)
+// sits inside a parent git work tree whose root is not r.dir.
+func (r *Runner) IsInsideOtherRepo() bool {
+	checkDir := r.dir
+	for {
+		if info, err := os.Stat(checkDir); err == nil && info.IsDir() {
+			break
+		}
+		parent := filepath.Dir(checkDir)
+		if parent == checkDir {
+			return false
+		}
+		checkDir = parent
+	}
+	probe := NewRunner(checkDir, r.auth)
+	top, err := probe.TopLevel()
+	if err != nil || top == "" {
+		return false
+	}
+	return !samePath(top, r.dir)
+}
+
+func samePath(a, b string) bool {
+	absA, errA := filepath.Abs(a)
+	absB, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	if realA, err := filepath.EvalSymlinks(absA); err == nil {
+		absA = realA
+	}
+	if realB, err := filepath.EvalSymlinks(absB); err == nil {
+		absB = realB
+	}
+	return filepath.Clean(absA) == filepath.Clean(absB)
+}
+
+// ListRemoteBranches queries remote heads using ls-remote. A network or auth
+// failure returns an error rather than being mistaken for an empty remote.
+func (r *Runner) ListRemoteBranches(url string) ([]string, error) {
+	if err := os.MkdirAll(r.dir, 0o755); err != nil {
+		return nil, fmt.Errorf("create sync directory: %w", err)
+	}
+	out, err := r.runNetwork("ls-remote", "--heads", url)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil, nil
+	}
+	var branches []string
+	for line := range strings.SplitSeq(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if name, ok := strings.CutPrefix(fields[1], "refs/heads/"); ok {
+			branches = append(branches, name)
+		}
+	}
+	return branches, nil
+}
+
+// Init creates a repository whose initial branch is branch.
 func (r *Runner) Init(branch string) error {
 	if err := os.MkdirAll(r.dir, 0o755); err != nil {
 		return fmt.Errorf("create sync directory: %w", err)
@@ -80,8 +168,7 @@ func (r *Runner) Init(branch string) error {
 	return err
 }
 
-// Clone fetches url into the runner's directory. It is a no-op guard away from
-// clobbering an existing repository.
+// Clone fetches url into r.dir, checking out branch when specified.
 func (r *Runner) Clone(url, branch string) error {
 	if err := os.MkdirAll(r.dir, 0o755); err != nil {
 		return fmt.Errorf("create sync directory: %w", err)
@@ -94,8 +181,11 @@ func (r *Runner) Clone(url, branch string) error {
 	return err
 }
 
-// IsEmptyDir reports whether the target directory has no entries yet, which
-// decides between clone and init.
+func (r *Runner) CheckoutNewBranch(branch string) error {
+	_, err := r.run("checkout", "-b", branch)
+	return err
+}
+
 func (r *Runner) IsEmptyDir() (bool, error) {
 	entries, err := os.ReadDir(r.dir)
 	if err != nil {
@@ -123,12 +213,19 @@ func (r *Runner) CurrentBranch() (string, error) {
 	return r.run("rev-parse", "--abbrev-ref", "HEAD")
 }
 
+func (r *Runner) HeadCommit() string {
+	out, err := r.run("rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return out
+}
+
 func (r *Runner) ConfigSet(key, value string) error {
 	_, err := r.run("config", key, value)
 	return err
 }
 
-// HasChanges reports whether the working tree differs from HEAD.
 func (r *Runner) HasChanges() (bool, error) {
 	out, err := r.run("status", "--porcelain")
 	if err != nil {
@@ -137,8 +234,7 @@ func (r *Runner) HasChanges() (bool, error) {
 	return out != "", nil
 }
 
-// CommitAll stages everything and commits. It reports whether a commit was
-// actually created, since an unchanged tree is the common case.
+// CommitAll stages all changes in the sync repository and commits them.
 func (r *Runner) CommitAll(message string) (bool, error) {
 	changed, err := r.HasChanges()
 	if err != nil {
@@ -161,18 +257,13 @@ func (r *Runner) Fetch(remote, branch string) error {
 	return err
 }
 
-// RefExists reports whether a ref resolves, used to tell a fresh remote from a
-// populated one.
 func (r *Runner) RefExists(ref string) bool {
 	_, err := r.run("rev-parse", "--verify", "--quiet", ref)
 	return err == nil
 }
 
-// HasCommits reports whether HEAD points at a commit yet.
 func (r *Runner) HasCommits() bool { return r.RefExists("HEAD") }
 
-// Merge merges ref, aborting on a conflict the merge driver could not settle so
-// the working tree is never left half-merged.
 func (r *Runner) Merge(ref string) error {
 	if _, err := r.run("merge", "--no-edit", ref); err != nil {
 		_, _ = r.run("merge", "--abort")
@@ -186,8 +277,6 @@ func (r *Runner) Push(remote, branch string) error {
 	return err
 }
 
-// AheadBehind counts local commits not on the remote tracking ref and vice
-// versa. A missing remote ref reports everything as ahead.
 func (r *Runner) AheadBehind(remote, branch string) (ahead, behind int, err error) {
 	remoteRef := remote + "/" + branch
 	if !r.RefExists(remoteRef) {

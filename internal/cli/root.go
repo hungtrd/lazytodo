@@ -6,20 +6,19 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/hungtrd/lazytodo/internal/app"
 	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/hungtrd/lazytodo/internal/gitsync"
 	"github.com/hungtrd/lazytodo/internal/repository"
 	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
-	"github.com/hungtrd/lazytodo/internal/task"
 	"github.com/spf13/cobra"
 )
 
-type UIRunner func(*task.Service) error
+type UIRunner func(*app.Engine, string) error
 
 // EditFormRunner opens an interactive editor for a task and reports the fields
-// the user changed. changed is false when nothing was edited or the form was
-// cancelled. It is injected so tests never need a terminal.
-type EditFormRunner func(domain.Task) (patch task.Patch, changed bool, err error)
+// the user changed. It is injected so CLI tests never need a terminal (ADR 0007).
+type EditFormRunner func(domain.Task) (patch app.Patch, changed bool, err error)
 
 type Dependencies struct {
 	ConfigRepo  repository.ConfigRepository
@@ -30,21 +29,27 @@ type Dependencies struct {
 	Err         io.Writer
 }
 
-type app struct {
+type cliApp struct {
 	configRepo  repository.ConfigRepository
 	runUI       UIRunner
 	runEditForm EditFormRunner
+	jsonOutput  bool
 
-	// activeSyncer is set when a command built a task service with sync
-	// enabled, so the root command can flush the debounced push before exiting.
+	// activeSyncer is set when a command built an Engine with sync enabled so
+	// the root command flushes any debounced push before exiting.
 	activeSyncer *gitsync.Service
 }
 
 func NewRootCommand(deps Dependencies) *cobra.Command {
-	app := &app{configRepo: deps.ConfigRepo, runUI: deps.RunUI, runEditForm: deps.RunEditForm}
-	if app.configRepo == nil {
-		app.configRepo = repofs.NewConfigStore()
+	a := &cliApp{
+		configRepo:  deps.ConfigRepo,
+		runUI:       deps.RunUI,
+		runEditForm: deps.RunEditForm,
 	}
+	if a.configRepo == nil {
+		a.configRepo = repofs.NewConfigStore()
+	}
+
 	var uiMode bool
 	root := &cobra.Command{
 		Use:           "lazytodo",
@@ -56,34 +61,27 @@ func NewRootCommand(deps Dependencies) *cobra.Command {
 			if !uiMode {
 				return cmd.Help()
 			}
-			if app.runUI == nil {
-				return fmt.Errorf("UI runner is not configured")
-			}
-			svc, err := app.taskService()
-			if err != nil {
-				return err
-			}
-			return app.runUI(svc)
+			return a.launchUI("")
 		},
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if uiMode && cmd != cmd.Root() {
-				return fmt.Errorf("--ui cannot be combined with subcommands")
+				return domain.NewError(domain.ErrCodeInvalidInput, "--ui cannot be combined with subcommands", "")
 			}
 			return nil
 		},
-		// A CLI process is short lived, so the debounced push has to be
-		// completed here rather than left to a timer that never fires.
 		PersistentPostRunE: func(cmd *cobra.Command, _ []string) error {
-			if app.activeSyncer == nil {
+			if a.activeSyncer == nil {
 				return nil
 			}
-			if err := app.activeSyncer.Flush(); err != nil {
+			if err := a.activeSyncer.Flush(); err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: sync failed: %v\n", err)
 			}
 			return nil
 		},
 	}
 	root.PersistentFlags().BoolVar(&uiMode, "ui", false, "run the terminal UI")
+	root.PersistentFlags().BoolVar(&a.jsonOutput, "json", false, "output JSON")
+
 	if deps.In != nil {
 		root.SetIn(deps.In)
 	}
@@ -95,20 +93,56 @@ func NewRootCommand(deps Dependencies) *cobra.Command {
 	}
 
 	root.AddCommand(
-		app.newCreateCommand(),
-		app.newEditCommand(),
-		app.newDeleteCommand(),
-		app.newRestoreCommand(),
-		app.newPurgeCommand(),
-		app.newListCommand(),
-		app.newShowCommand(),
-		app.newSearchCommand(),
-		app.newConfigCommand(),
-		app.newSyncCommand(),
-		newVersionCommand(),
+		a.newCreateCommand(),
+		a.newEditCommand(),
+		a.newDeleteCommand(),
+		a.newRestoreCommand(),
+		a.newPurgeCommand(),
+		a.newListCommand(),
+		a.newShowCommand(),
+		a.newSearchCommand(),
+		a.newSpacesCommand(),
+		a.newTagsCommand(),
+		a.newBindCommand(),
+		a.newUnbindCommand(),
+		a.newBindingsCommand(),
+		a.newUICommand(),
+		a.newConfigCommand(),
+		a.newSyncCommand(),
+		a.newVersionCommand(),
 	)
 	configureUsageTemplate(root)
 	return root
+}
+
+// Execute runs the root command and renders any error in plain text or
+// structured JSON on stderr according to --json.
+func Execute(deps Dependencies) error {
+	root := NewRootCommand(deps)
+	err := root.Execute()
+	if err != nil {
+		jsonMode, _ := root.PersistentFlags().GetBool("json")
+		errOut := deps.Err
+		if errOut == nil {
+			errOut = root.ErrOrStderr()
+		}
+		WriteError(errOut, err, jsonMode)
+	}
+	return err
+}
+
+func (a *cliApp) launchUI(initialSpace string) error {
+	if err := app.CheckAgentAllowed("ui"); err != nil {
+		return err
+	}
+	if a.runUI == nil {
+		return domain.NewError(domain.ErrCodeNoTerminal, "UI runner is not configured", "")
+	}
+	eng, err := a.engine()
+	if err != nil {
+		return err
+	}
+	return a.runUI(eng, initialSpace)
 }
 
 func configureUsageTemplate(root *cobra.Command) {
@@ -140,7 +174,7 @@ func commandLabelPadding(commands []*cobra.Command) int {
 	return padding
 }
 
-func (a *app) taskService() (*task.Service, error) {
+func (a *cliApp) engine() (*app.Engine, error) {
 	cfg, err := a.configRepo.Load()
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
@@ -149,28 +183,25 @@ func (a *app) taskService() (*task.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	svc := task.NewService(repofs.NewTaskStoreAt(path), a.configRepo, repofs.NewSettingsStoreFor(path))
+	eng := app.NewEngine(repofs.NewTaskStoreAt(path), a.configRepo, repofs.NewSettingsStoreFor(path))
 
-	// Sync trouble must never stop a task operation, so a syncer that cannot be
-	// built is reported and then ignored.
+	// Sync trouble must never stop a task operation (ADR 0006).
 	if cfg.Git != nil && cfg.Git.Enabled {
 		syncer, err := a.syncer(cfg)
-		if err != nil {
-			return svc, nil
+		if err == nil {
+			a.activeSyncer = syncer
+			eng.SetSyncer(syncer)
 		}
-		a.activeSyncer = syncer
-		svc.SetSyncer(syncer)
 	}
-	return svc, nil
+	return eng, nil
 }
 
-// syncer builds a git syncer for the configured storage root.
-func (a *app) syncer(cfg repository.Config) (*gitsync.Service, error) {
+func (a *cliApp) syncer(cfg repository.Config) (*gitsync.Service, error) {
 	if cfg.Git == nil {
-		return nil, fmt.Errorf("sync is not configured; run: lazytodo sync init <git-url>")
+		return nil, domain.NewError(domain.ErrCodeSync, "sync is not configured", "Run: lazytodo sync init <git-url>")
 	}
 	if cfg.StorageRoot == "" {
-		return nil, fmt.Errorf("sync needs a storage root; run: lazytodo sync init <git-url>")
+		return nil, domain.NewError(domain.ErrCodeSync, "sync needs a storage root", "Run: lazytodo sync init <git-url>")
 	}
 	logPath, err := repofs.SyncLogPath()
 	if err != nil {
@@ -179,14 +210,13 @@ func (a *app) syncer(cfg repository.Config) (*gitsync.Service, error) {
 	return gitsync.New(cfg.StorageRoot, *cfg.Git, logPath)
 }
 
-// enabledSyncer is for commands that only make sense once sync is turned on.
-func (a *app) enabledSyncer() (repository.Config, *gitsync.Service, error) {
+func (a *cliApp) enabledSyncer() (repository.Config, *gitsync.Service, error) {
 	cfg, err := a.configRepo.Load()
 	if err != nil {
 		return repository.Config{}, nil, err
 	}
 	if cfg.Git == nil || !cfg.Git.Enabled {
-		return cfg, nil, fmt.Errorf("sync is not enabled; run: lazytodo sync init <git-url>")
+		return cfg, nil, domain.NewError(domain.ErrCodeSync, "sync is not enabled", "Run: lazytodo sync init <git-url>")
 	}
 	syncer, err := a.syncer(cfg)
 	return cfg, syncer, err

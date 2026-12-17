@@ -2,7 +2,8 @@ package repository
 
 import "github.com/hungtrd/lazytodo/internal/domain"
 
-const CurrentTaskDataVersion = 4
+// CurrentTaskDataVersion is the clean-slate v2 JSONL schema version.
+const CurrentTaskDataVersion = 5
 
 type TaskData struct {
 	Version int                                 `json:"version"`

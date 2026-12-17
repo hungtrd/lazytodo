@@ -3,56 +3,59 @@ package gitsync
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/hungtrd/lazytodo/internal/repository"
 	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
 )
 
-// MergeAttribute is the .gitattributes line that routes the tasks file to our
-// driver instead of git's line-based merge.
-const MergeAttribute = "lazytodo/tasks.jsonl merge=lazytodo"
-
 const (
-	mergeDriverName = "merge.lazytodo.name"
-	mergeDriverExec = "merge.lazytodo.driver"
+	MergeAttribute         = "lazytodo/tasks.jsonl merge=lazytodo"
+	SettingsMergeAttribute = "lazytodo/settings.json merge=lazytodo-settings"
 
-	mergeDriverLabel = "lazytodo task merge"
+	mergeDriverName          = "merge.lazytodo.name"
+	mergeDriverExec          = "merge.lazytodo.driver"
+	mergeDriverLabel         = "lazytodo task merge"
+	settingsMergeDriverName  = "merge.lazytodo-settings.name"
+	settingsMergeDriverExec  = "merge.lazytodo-settings.driver"
+	settingsMergeDriverLabel = "lazytodo settings merge"
 )
 
-// mergeDriverExecutable resolves the binary git should call back into. Tests
-// override it to point at a freshly built binary.
+// mergeDriverExecutable resolves the binary git should invoke. Tests override it.
 var mergeDriverExecutable = func() string {
-	// The absolute path of the running binary is used rather than the bare
-	// name, so merges keep working when lazytodo is not on PATH or when the
-	// copy on PATH is an older build without this subcommand.
 	if path, err := os.Executable(); err == nil && path != "" {
 		return path
 	}
 	return "lazytodo"
 }
 
-// MergeDriverCommand is the git config value for merge.lazytodo.driver. %O, %A
-// and %B are the base, ours and theirs temporary files git passes in.
 func MergeDriverCommand() string {
 	return fmt.Sprintf("%q sync merge-driver %%O %%A %%B", mergeDriverExecutable())
 }
 
-// RegisterMergeDriver points this clone's git config at the driver. It is
-// re-asserted on every sync because git config is per clone, so a repository
-// cloned on another machine picks it up on first use.
+func SettingsMergeDriverCommand() string {
+	return fmt.Sprintf("%q sync merge-settings %%O %%A %%B", mergeDriverExecutable())
+}
+
 func RegisterMergeDriver(runner *Runner) error {
 	if err := runner.ConfigSet(mergeDriverName, mergeDriverLabel); err != nil {
 		return err
 	}
-	return runner.ConfigSet(mergeDriverExec, MergeDriverCommand())
+	if err := runner.ConfigSet(mergeDriverExec, MergeDriverCommand()); err != nil {
+		return err
+	}
+	if err := runner.ConfigSet(settingsMergeDriverName, settingsMergeDriverLabel); err != nil {
+		return err
+	}
+	return runner.ConfigSet(settingsMergeDriverExec, SettingsMergeDriverCommand())
 }
 
-// MergeFiles is the entry point for `lazytodo sync merge-driver`. It merges the
-// three revisions git hands over and writes the result back to oursPath, which
-// is where git expects to find the merged content.
+// MergeFiles merges base, ours, and theirs JSONL task stores and writes the
+// merged output back into oursPath.
 func MergeFiles(basePath, oursPath, theirsPath string) error {
 	base, err := readMergeInput(basePath)
 	if err != nil {
@@ -81,46 +84,119 @@ func MergeFiles(basePath, oursPath, theirsPath string) error {
 	return nil
 }
 
-// readMergeInput tolerates a missing or empty stage, which is what git passes
-// for the base when a file was added on both sides.
-func readMergeInput(path string) (repository.TaskData, error) {
+// MergeSettingsFiles reconciles base, ours, and theirs settings.json files
+// using three-way field LWW merge so concurrent preference toggles never wedge sync.
+func MergeSettingsFiles(basePath, oursPath, theirsPath string) error {
+	base, err := readSettingsInput(basePath)
+	if err != nil {
+		return err
+	}
+	ours, err := readSettingsInput(oursPath)
+	if err != nil {
+		return err
+	}
+	theirs, err := readSettingsInput(theirsPath)
+	if err != nil {
+		return err
+	}
+	merged := MergeSettings(base, ours, theirs)
+	encoded, err := repofs.EncodeSettings(merged)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(oursPath, encoded, 0o644); err != nil {
+		return fmt.Errorf("write merged settings: %w", err)
+	}
+	return nil
+}
+
+func readSettingsInput(path string) (repository.Settings, error) {
 	if path == "" {
-		return emptyData(), nil
+		return repository.Settings{}, nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return emptyData(), nil
+			return repository.Settings{}, nil
+		}
+		return repository.Settings{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		return repository.Settings{}, nil
+	}
+	return repofs.DecodeSettings(raw)
+}
+
+func MergeSettings(base, ours, theirs repository.Settings) repository.Settings {
+	return repository.Settings{
+		Vertical:  mergeBoolPtr(base.Vertical, ours.Vertical, theirs.Vertical, ours.UpdatedAt, theirs.UpdatedAt),
+		UpdatedAt: max(ours.UpdatedAt, theirs.UpdatedAt),
+	}
+}
+
+func mergeBoolPtr(base, ours, theirs *bool, oursStamp, theirsStamp int64) *bool {
+	eq := func(a, b *bool) bool {
+		if a == nil && b == nil {
+			return true
+		}
+		if a == nil || b == nil {
+			return false
+		}
+		return *a == *b
+	}
+	clone := func(v *bool) *bool {
+		if v == nil {
+			return nil
+		}
+		c := *v
+		return &c
+	}
+	if eq(ours, theirs) {
+		return clone(ours)
+	}
+	if eq(ours, base) {
+		return clone(theirs)
+	}
+	if eq(theirs, base) {
+		return clone(ours)
+	}
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return clone(theirs)
+		}
+		return clone(ours)
+	}
+	// Deterministic commutative tie-break: non-nil > nil, true > false.
+	if theirs != nil && (ours == nil || (*theirs && !*ours)) {
+		return clone(theirs)
+	}
+	return clone(ours)
+}
+
+func readMergeInput(path string) (repository.TaskData, error) {
+	if path == "" {
+		return repofs.EmptyTaskData(), nil
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return repofs.EmptyTaskData(), nil
 		}
 		return repository.TaskData{}, fmt.Errorf("read %s: %w", path, err)
 	}
 	if len(raw) == 0 {
-		return emptyData(), nil
+		return repofs.EmptyTaskData(), nil
 	}
 	return repofs.DecodeTaskData(raw)
 }
 
-func emptyData() repository.TaskData {
-	tasks := make(map[domain.TaskStatus][]domain.Task, len(domain.AllStatuses()))
-	for _, status := range domain.AllStatuses() {
-		tasks[status] = []domain.Task{}
-	}
-	return repository.TaskData{Version: repository.CurrentTaskDataVersion, NextID: 1, Tasks: tasks}
-}
-
-// MergeTaskData reconciles two task files against their common ancestor.
-//
-// Because every task is a self-contained line keyed by a stable id, the merge
-// happens per task rather than per line:
-//   - changed on both sides, the newer updated_at wins
-//   - changed on one side only, that side wins
-//   - removed on one side, the removal wins unless the other side edited it,
-//     in which case the edit is kept rather than silently dropped
-//   - the same short id reused for two different tasks, both are kept and one
-//     is renumbered
-//
-// Tasks are matched on UID, not on the short id, because the short id comes
-// from a per-machine counter and two machines working offline will reuse it.
+// MergeTaskData reconciles two task stores against their common ancestor using
+// field-level three-way merging (ADR 0009):
+//   - Disjoint field edits on the same task both survive.
+//   - Same-field conflicts resolve to the side with the later updated_at.
+//   - Tags reconcile additions and removals relative to base.
+//   - Dual appends to Notes relative to base are concatenated cleanly.
+//   - Edits beat Purges; colliding short IDs are deterministically renumbered.
 func MergeTaskData(base, ours, theirs repository.TaskData) (repository.TaskData, error) {
 	baseByUID := indexByUID(base)
 	oursByUID := indexByUID(ours)
@@ -134,27 +210,29 @@ func MergeTaskData(base, ours, theirs repository.TaskData) (repository.TaskData,
 
 		switch {
 		case inOurs && inTheirs:
-			winner := ourTask
-			if newerThan(theirTask, ourTask) {
-				winner = theirTask
+			if domain.EqualTasks(ourTask, theirTask) {
+				survivors = append(survivors, ourTask.Clone())
+			} else if inBase {
+				survivors = append(survivors, mergeTaskFields(baseTask, ourTask, theirTask))
+			} else if taskWins(theirTask, ourTask) {
+				survivors = append(survivors, theirTask.Clone())
+			} else {
+				survivors = append(survivors, ourTask.Clone())
 			}
-			survivors = append(survivors, winner)
 		case inOurs:
-			// Absent on their side: either they purged it, or we created it.
-			// An untouched copy means they purged it and we should follow.
-			if inBase && ourTask == baseTask {
+			if inBase && domain.EqualTasks(ourTask, baseTask) {
 				continue
 			}
-			survivors = append(survivors, ourTask)
+			survivors = append(survivors, ourTask.Clone())
 		default:
-			if inBase && theirTask == baseTask {
+			if inBase && domain.EqualTasks(theirTask, baseTask) {
 				continue
 			}
-			survivors = append(survivors, theirTask)
+			survivors = append(survivors, theirTask.Clone())
 		}
 	}
 
-	merged := emptyData()
+	merged := repofs.EmptyTaskData()
 	merged.NextID = assignUniqueIDs(survivors, max(base.NextID, ours.NextID, theirs.NextID))
 	for _, item := range survivors {
 		merged.Tasks[item.Status] = append(merged.Tasks[item.Status], item)
@@ -162,9 +240,216 @@ func MergeTaskData(base, ours, theirs repository.TaskData) (repository.TaskData,
 	return merged, nil
 }
 
-// assignUniqueIDs hands a fresh short id to any task whose id is already taken
-// by a different task, and reports the next free counter value. Tasks are
-// processed in UID order so both machines renumber the same one.
+func mergeTaskFields(base, ours, theirs domain.Task) domain.Task {
+	oursStamp, theirsStamp := stamp(ours), stamp(theirs)
+	out := ours.Clone()
+
+	out.Content = mergeOrdered(base.Content, ours.Content, theirs.Content, oursStamp, theirsStamp)
+	out.Status = mergeOrdered(base.Status, ours.Status, theirs.Status, oursStamp, theirsStamp)
+	out.Space = mergeOrdered(base.Space, ours.Space, theirs.Space, oursStamp, theirsStamp)
+	out.IsStarred = mergeBool(base.IsStarred, ours.IsStarred, theirs.IsStarred, oursStamp, theirsStamp)
+	out.DueAt = mergeOrdered(base.DueAt, ours.DueAt, theirs.DueAt, oursStamp, theirsStamp)
+	out.StartedAt = mergeOrdered(base.StartedAt, ours.StartedAt, theirs.StartedAt, oursStamp, theirsStamp)
+	out.CompletedAt = mergeOrdered(base.CompletedAt, ours.CompletedAt, theirs.CompletedAt, oursStamp, theirsStamp)
+	out.ArchivedAt = mergeOrdered(base.ArchivedAt, ours.ArchivedAt, theirs.ArchivedAt, oursStamp, theirsStamp)
+	out.Tags = mergeTags(base.Tags, ours.Tags, theirs.Tags)
+	out.Notes = mergeNotes(base.Notes, ours.Notes, theirs.Notes, oursStamp, theirsStamp)
+
+	if out.Status != domain.TaskStatusArchived {
+		out.ArchivedAt = 0
+	} else if out.ArchivedAt == 0 {
+		out.ArchivedAt = max(ours.ArchivedAt, theirs.ArchivedAt, ours.UpdatedAt, theirs.UpdatedAt)
+	}
+	switch out.Status {
+	case domain.TaskStatusDone:
+		if out.CompletedAt == 0 {
+			out.CompletedAt = max(ours.CompletedAt, theirs.CompletedAt, ours.UpdatedAt, theirs.UpdatedAt)
+		}
+	case domain.TaskStatusArchived:
+		if out.CompletedAt == 0 {
+			var archCompleted int64
+			if ours.Status == domain.TaskStatusArchived {
+				archCompleted = max(archCompleted, ours.CompletedAt)
+			}
+			if theirs.Status == domain.TaskStatusArchived {
+				archCompleted = max(archCompleted, theirs.CompletedAt)
+			}
+			out.CompletedAt = archCompleted
+		}
+	default:
+		out.CompletedAt = 0
+	}
+	out.CreatedAt = minNonZero(ours.CreatedAt, theirs.CreatedAt)
+	out.UpdatedAt = max(ours.UpdatedAt, theirs.UpdatedAt)
+	return out
+}
+
+type ordered interface {
+	~string | ~int | ~int64
+}
+
+// mergeOrdered reconciles a scalar field deterministically and commutatively:
+// single-side changes survive; same-field conflicts pick the newer timestamp,
+// with a lexical/numeric tie-break so Merge(base, A, B) == Merge(base, B, A).
+func mergeOrdered[T ordered](base, ours, theirs T, oursStamp, theirsStamp int64) T {
+	if ours == theirs {
+		return ours
+	}
+	if ours == base {
+		return theirs
+	}
+	if theirs == base {
+		return ours
+	}
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return theirs
+		}
+		return ours
+	}
+	if theirs > ours {
+		return theirs
+	}
+	return ours
+}
+
+func mergeBool(base, ours, theirs bool, oursStamp, theirsStamp int64) bool {
+	if ours == theirs {
+		return ours
+	}
+	if ours == base {
+		return theirs
+	}
+	if theirs == base {
+		return ours
+	}
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return theirs
+		}
+		return ours
+	}
+	return ours || theirs
+}
+
+func mergeTags(base, ours, theirs []string) []string {
+	if slices.Equal(ours, theirs) {
+		return cloneTags(ours)
+	}
+	if slices.Equal(ours, base) {
+		return cloneTags(theirs)
+	}
+	if slices.Equal(theirs, base) {
+		return cloneTags(ours)
+	}
+
+	baseSet := toSet(base)
+	oursSet := toSet(ours)
+	theirsSet := toSet(theirs)
+
+	result := make(map[string]struct{})
+	for tag := range baseSet {
+		_, inOurs := oursSet[tag]
+		_, inTheirs := theirsSet[tag]
+		if inOurs && inTheirs {
+			result[tag] = struct{}{}
+		}
+	}
+	for tag := range oursSet {
+		if _, inBase := baseSet[tag]; !inBase {
+			result[tag] = struct{}{}
+		}
+	}
+	for tag := range theirsSet {
+		if _, inBase := baseSet[tag]; !inBase {
+			result[tag] = struct{}{}
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(result))
+	for tag := range result {
+		out = append(out, tag)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func mergeNotes(base, ours, theirs string, oursStamp, theirsStamp int64) string {
+	if ours == theirs {
+		return ours
+	}
+	if ours == base {
+		return theirs
+	}
+	if theirs == base {
+		return ours
+	}
+	// If both sides appended to base, preserve both appended segments in
+	// chronological (or deterministic lexical) order.
+	if strings.HasPrefix(ours, base) && strings.HasPrefix(theirs, base) {
+		sufOurs := strings.TrimSpace(strings.TrimPrefix(ours, base))
+		sufTheirs := strings.TrimSpace(strings.TrimPrefix(theirs, base))
+		if sufOurs == sufTheirs {
+			return joinNoteParts(base, sufOurs)
+		}
+		first, second := sufOurs, sufTheirs
+		if theirsStamp < oursStamp || (theirsStamp == oursStamp && sufTheirs < sufOurs) {
+			first, second = sufTheirs, sufOurs
+		}
+		return joinNoteParts(base, first, second)
+	}
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return theirs
+		}
+		return ours
+	}
+	if theirs > ours {
+		return theirs
+	}
+	return ours
+}
+
+func joinNoteParts(parts ...string) string {
+	var nonEmpty []string
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" {
+			nonEmpty = append(nonEmpty, trimmed)
+		}
+	}
+	return strings.Join(nonEmpty, "\n\n")
+}
+
+func toSet(items []string) map[string]struct{} {
+	s := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		s[item] = struct{}{}
+	}
+	return s
+}
+
+func cloneTags(tags []string) []string {
+	if len(tags) == 0 {
+		return nil
+	}
+	out := append([]string(nil), tags...)
+	sort.Strings(out)
+	return out
+}
+
+func minNonZero(a, b int64) int64 {
+	if a == 0 {
+		return b
+	}
+	if b == 0 {
+		return a
+	}
+	return min(a, b)
+}
+
 func assignUniqueIDs(tasks []domain.Task, nextID int64) int64 {
 	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].UID < tasks[j].UID })
 
@@ -172,12 +457,12 @@ func assignUniqueIDs(tasks []domain.Task, nextID int64) int64 {
 	var conflicted []int
 	var highest int64
 	for i, item := range tasks {
-		if taken[item.Id] {
+		if taken[item.ID] {
 			conflicted = append(conflicted, i)
 			continue
 		}
-		taken[item.Id] = true
-		if value, err := strconv.ParseInt(item.Id, 10, 64); err == nil && value > highest {
+		taken[item.ID] = true
+		if value, err := strconv.ParseInt(item.ID, 10, 64); err == nil && value > highest {
 			highest = value
 		}
 	}
@@ -188,7 +473,7 @@ func assignUniqueIDs(tasks []domain.Task, nextID int64) int64 {
 			nextID++
 		}
 		id := strconv.FormatInt(nextID, 10)
-		tasks[index].Id = id
+		tasks[index].ID = id
 		taken[id] = true
 		nextID++
 	}
@@ -205,8 +490,6 @@ func indexByUID(data repository.TaskData) map[string]domain.Task {
 	return out
 }
 
-// unionUIDs lists every task identity on either side, in a deterministic order
-// so a merge is reproducible.
 func unionUIDs(ours, theirs repository.TaskData) []string {
 	seen := make(map[string]bool)
 	var uids []string
@@ -224,8 +507,6 @@ func unionUIDs(ours, theirs repository.TaskData) []string {
 	return uids
 }
 
-// uidOf tolerates a task whose UID was never filled in, which can only happen
-// if a file was hand-edited between load and merge.
 func uidOf(item domain.Task) string {
 	if item.UID != "" {
 		return item.UID
@@ -233,12 +514,52 @@ func uidOf(item domain.Task) string {
 	return domain.DeriveUID(item)
 }
 
-// newerThan compares by last write, falling back to creation time for tasks
-// that were never edited.
-func newerThan(candidate, current domain.Task) bool {
-	return stamp(candidate) > stamp(current)
+// taskWins compares two tasks deterministically when no common ancestor exists.
+func taskWins(candidate, current domain.Task) bool {
+	if stamp(candidate) != stamp(current) {
+		return stamp(candidate) > stamp(current)
+	}
+	if candidate.Content != current.Content {
+		return candidate.Content > current.Content
+	}
+	if candidate.Notes != current.Notes {
+		return candidate.Notes > current.Notes
+	}
+	if candidate.Space != current.Space {
+		return candidate.Space > current.Space
+	}
+	if candidate.DueAt != current.DueAt {
+		return candidate.DueAt > current.DueAt
+	}
+	if candidate.Status != current.Status {
+		return candidate.Status > current.Status
+	}
+	if candidate.IsStarred != current.IsStarred {
+		return candidate.IsStarred
+	}
+	if candidate.CompletedAt != current.CompletedAt {
+		return candidate.CompletedAt > current.CompletedAt
+	}
+	if candidate.StartedAt != current.StartedAt {
+		return candidate.StartedAt > current.StartedAt
+	}
+	if candidate.ArchivedAt != current.ArchivedAt {
+		return candidate.ArchivedAt > current.ArchivedAt
+	}
+	if candidate.UpdatedAt != current.UpdatedAt {
+		return candidate.UpdatedAt > current.UpdatedAt
+	}
+	if candidate.CreatedAt != current.CreatedAt {
+		return candidate.CreatedAt > current.CreatedAt
+	}
+	candTags := strings.Join(candidate.Tags, ",")
+	currTags := strings.Join(current.Tags, ",")
+	if candTags != currTags {
+		return candTags > currTags
+	}
+	return candidate.ID > current.ID
 }
 
 func stamp(item domain.Task) int64 {
-	return max(item.CreatedAt, item.UpdatedAt, item.ArchivedAt)
+	return max(item.CreatedAt, item.UpdatedAt, item.ArchivedAt, item.CompletedAt)
 }

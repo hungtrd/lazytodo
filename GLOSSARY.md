@@ -7,7 +7,7 @@ A personal todo manager for developers, used from the command line or a kanban b
 ### Tasks
 
 **Task**:
-One thing the user intends to do: its content, optional **Notes**, a **Status**, an optional **Space**, zero or more **Tags**, an optional **Star**, and when it was created and changed.
+One thing the user intends to do: its content, optional **Notes**, a **Status**, an optional **Space**, zero or more **Tags**, an optional **Star**, an optional due date/time (`due_at`), and when it was created, started, completed, changed, or archived.
 _Avoid_: todo, item, card
 
 **Id**:
@@ -19,7 +19,7 @@ The permanent identity of a **Task**, the same on every machine. Two **Tasks** a
 _Avoid_: key, identity, global id
 
 **Status**:
-Where a **Task** stands: todo, doing, done, or archived. Todo, doing and done are the **active statuses**, the ones a person sees by default.
+Where a **Task** stands: backlog, todo, doing, done, or archived. Todo, doing and done are the **active statuses**, the ones a person sees on the board and in default listings; backlog holds tasks saved for later.
 _Avoid_: state, column, stage
 
 **Star**:

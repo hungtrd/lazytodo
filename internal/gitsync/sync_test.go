@@ -4,272 +4,207 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/hungtrd/lazytodo/internal/repository"
 	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
-	"github.com/hungtrd/lazytodo/internal/task"
 )
 
-// requireGit skips the suite on machines without git rather than failing.
 func requireGit(t *testing.T) {
 	t.Helper()
 	if !Available() {
-		t.Skip("git is not installed")
+		t.Skip("git not installed")
 	}
 }
 
-// buildLazytodo compiles the binary git calls back into for merges. Without it
-// the driver would fall back to whatever `lazytodo` happens to be on PATH,
-// which is exactly the stale-binary case this test needs to rule out.
-func useBuiltMergeDriver(t *testing.T) {
+func initBareRemote(t *testing.T) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "lazytodo")
-	build := exec.Command("go", "build", "-o", binary, "github.com/hungtrd/lazytodo/cmd/lazytodo")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build lazytodo: %v\n%s", err, out)
-	}
-	previous := mergeDriverExecutable
-	mergeDriverExecutable = func() string { return binary }
-	t.Cleanup(func() { mergeDriverExecutable = previous })
-}
-
-// gitInDir runs git for test setup, where a failure means the fixture is broken.
-func gitInDir(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
+	bare := filepath.Join(t.TempDir(), "remote.git")
+	cmd := exec.Command("git", "init", "--bare", bare)
 	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+		t.Fatalf("git init --bare: %v: %s", err, out)
 	}
+	return bare
 }
 
-// newBareRemote creates a repository the clones can push to, standing in for
-// GitHub without any network access.
-func newBareRemote(t *testing.T) string {
+func configureGitUser(t *testing.T, dir string) {
 	t.Helper()
-	dir := t.TempDir()
-	gitInDir(t, dir, "init", "--bare", "--initial-branch=main", ".")
-	return dir
+	for _, kv := range [][2]string{{"user.name", "Test"}, {"user.email", "test@example.com"}} {
+		cmd := exec.Command("git", "config", kv[0], kv[1])
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git config %s: %v: %s", kv[0], err, out)
+		}
+	}
 }
 
-// machine is one checkout wired to a task service, i.e. one of the user's
-// computers.
-type machine struct {
-	dir    string
-	svc    *task.Service
-	syncer *Service
-}
-
-func newMachine(t *testing.T, name, remoteURL string) *machine {
-	t.Helper()
-	dir := filepath.Join(t.TempDir(), name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := repository.GitSync{Enabled: true, AutoPush: false, Branch: "main", Remote: "origin"}
-	runner := NewRunner(dir, NewAuth(cfg, remoteURL))
-	if err := runner.Clone(remoteURL, ""); err != nil {
-		t.Fatalf("clone: %v", err)
-	}
-	// Identity is not configured in CI sandboxes, and commits would fail.
-	gitInDir(t, dir, "config", "user.email", name+"@example.test")
-	gitInDir(t, dir, "config", "user.name", name)
-	gitInDir(t, dir, "checkout", "-B", "main")
-
-	syncer, err := New(dir, cfg, filepath.Join(dir, "..", name+"-sync.log"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tasksPath := filepath.Join(dir, "lazytodo", "tasks.jsonl")
-	svc := task.NewService(
-		repofs.NewTaskStoreAt(tasksPath),
-		&stubConfigRepo{},
-		repofs.NewSettingsStoreFor(tasksPath),
-	)
-	svc.SetSyncer(syncer)
-	return &machine{dir: dir, svc: svc, syncer: syncer}
-}
-
-type stubConfigRepo struct{ cfg repository.Config }
-
-func (r *stubConfigRepo) Load() (repository.Config, error) { return r.cfg, nil }
-func (r *stubConfigRepo) Save(cfg repository.Config) error { r.cfg = cfg; return nil }
-
-func (m *machine) contents(t *testing.T) map[string]string {
-	t.Helper()
-	if _, err := m.svc.Load(); err != nil {
-		t.Fatal(err)
-	}
-	items, err := m.svc.List(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]string{}
-	for _, item := range items {
-		out[item.Id] = item.Content
-	}
-	return out
-}
-
-// Two machines editing different tasks must both survive the round trip. This
-// is the case a plain text merge would turn into a conflict, and the whole
-// reason tasks are stored one per line.
-func TestTwoMachinesConvergeThroughRemote(t *testing.T) {
+func TestPrepareRepo_RefusesParentRepoSubdir(t *testing.T) {
 	requireGit(t)
-	useBuiltMergeDriver(t)
-	remote := newBareRemote(t)
-
-	alice := newMachine(t, "alice", remote)
-	if _, err := alice.svc.Create("from alice", domain.TaskStatusTodo, false); err != nil {
+	parent := t.TempDir()
+	rParent := NewRunner(parent, Auth{})
+	if err := rParent.Init("main"); err != nil {
 		t.Fatal(err)
 	}
-	if err := alice.syncer.Sync(); err != nil {
-		t.Fatalf("alice sync: %v", err)
-	}
+	sub := filepath.Join(parent, "nested", "sync")
+	bare := initBareRemote(t)
 
-	bob := newMachine(t, "bob", remote)
-	if got := bob.contents(t); got["1"] != "from alice" {
-		t.Fatalf("bob did not receive alice's task: %+v", got)
+	err := PrepareRepo(NewRunner(sub, Auth{}), bare, "main", "origin")
+	if err == nil {
+		t.Fatal("expected PrepareRepo to refuse subdirectory inside parent git repo")
 	}
+	if domain.ErrorCodeOf(err) != domain.ErrCodeSync {
+		t.Fatalf("expected sync_error code, got %q (%v)", domain.ErrorCodeOf(err), err)
+	}
+}
 
-	// Both add a task without seeing the other's work.
-	if _, err := bob.svc.Create("from bob", domain.TaskStatusDoing, false); err != nil {
+func TestPrepareRepo_DoesNotFallbackToInitOnBadRemote(t *testing.T) {
+	requireGit(t)
+	target := filepath.Join(t.TempDir(), "sync")
+	err := PrepareRepo(NewRunner(target, Auth{}), "/nonexistent/path/to/remote.git", "main", "origin")
+	if err == nil {
+		t.Fatal("expected error for unreachable remote")
+	}
+	if NewRunner(target, Auth{}).IsRepoRoot() {
+		t.Fatal("PrepareRepo must not run git init when remote is unreachable")
+	}
+}
+
+func TestPrepareRepo_ClonesRequestedBranchAndMergesLocalTasks(t *testing.T) {
+	requireGit(t)
+	bare := initBareRemote(t)
+
+	// Machine 1 pushes on custom branch "tasks"
+	dir1 := filepath.Join(t.TempDir(), "m1")
+	r1 := NewRunner(dir1, Auth{})
+	if err := PrepareRepo(r1, bare, "tasks", "origin"); err != nil {
+		t.Fatalf("m1 PrepareRepo: %v", err)
+	}
+	configureGitUser(t, dir1)
+	tasks1Path := filepath.Join(dir1, "lazytodo", "tasks.jsonl")
+	d1 := taskData(2, domain.Task{ID: "1", UID: "u-m1", Content: "from m1", Space: "work", CreatedAt: 10})
+	if err := repofs.NewTaskStoreAt(tasks1Path).Save(d1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := alice.svc.Create("also from alice", domain.TaskStatusTodo, false); err != nil {
+	if _, err := r1.CommitAll("init m1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r1.Push("origin", "tasks"); err != nil {
+		t.Fatalf("m1 push tasks: %v", err)
+	}
+
+	// Machine 2 already has local tasks before sync init
+	localTasksPath := filepath.Join(t.TempDir(), "local", "tasks.jsonl")
+	dLocal := taskData(2, domain.Task{ID: "1", UID: "u-m2", Content: "from m2", Space: "home", CreatedAt: 11})
+	if err := repofs.NewTaskStoreAt(localTasksPath).Save(dLocal); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := bob.syncer.Sync(); err != nil {
-		t.Fatalf("bob sync: %v", err)
+	dir2 := filepath.Join(t.TempDir(), "m2")
+	r2 := NewRunner(dir2, Auth{})
+	if err := PrepareRepo(r2, bare, "tasks", "origin"); err != nil {
+		t.Fatalf("m2 PrepareRepo: %v", err)
 	}
-	if err := alice.syncer.Sync(); err != nil {
-		t.Fatalf("alice second sync: %v", err)
-	}
-	if err := bob.syncer.Sync(); err != nil {
-		t.Fatalf("bob second sync: %v", err)
+	configureGitUser(t, dir2)
+	branch, err := r2.CurrentBranch()
+	if err != nil || branch != "tasks" {
+		t.Fatalf("expected cloned branch 'tasks', got %q (%v)", branch, err)
 	}
 
-	aliceTasks := alice.contents(t)
-	bobTasks := bob.contents(t)
-	if len(aliceTasks) != 3 {
-		t.Fatalf("alice has %d tasks, want 3: %+v", len(aliceTasks), aliceTasks)
+	repo2TasksPath := filepath.Join(dir2, "lazytodo", "tasks.jsonl")
+	if _, err := MergeExistingTasksFile(localTasksPath, repo2TasksPath); err != nil {
+		t.Fatalf("MergeExistingTasksFile: %v", err)
 	}
-	if len(bobTasks) != len(aliceTasks) {
-		t.Fatalf("machines diverged: alice=%+v bob=%+v", aliceTasks, bobTasks)
+	combined, err := repofs.NewTaskStoreAt(repo2TasksPath).Load()
+	if err != nil {
+		t.Fatal(err)
 	}
-	for id, content := range aliceTasks {
-		if bobTasks[id] != content {
-			t.Fatalf("task %s differs: alice=%q bob=%q", id, content, bobTasks[id])
+	if _, ok := findByUID(t, combined, "u-m1"); !ok {
+		t.Fatal("missing remote task u-m1 after merge")
+	}
+	if _, ok := findByUID(t, combined, "u-m2"); !ok {
+		t.Fatal("missing local task u-m2 after merge")
+	}
+}
+
+func TestService_ReloadCallbackAndDirtySeqFlush(t *testing.T) {
+	requireGit(t)
+	bare := initBareRemote(t)
+
+	// Machine 1 initializes and pushes
+	dir1 := filepath.Join(t.TempDir(), "m1")
+	r1 := NewRunner(dir1, Auth{})
+	if err := PrepareRepo(r1, bare, "main", "origin"); err != nil {
+		t.Fatal(err)
+	}
+	configureGitUser(t, dir1)
+	tasks1 := filepath.Join(dir1, "lazytodo", "tasks.jsonl")
+	if err := repofs.NewTaskStoreAt(tasks1).Save(taskData(2, domain.Task{ID: "1", UID: "u1", Content: "one", CreatedAt: 1})); err != nil {
+		t.Fatal(err)
+	}
+	svc1, err := New(dir1, repository.GitSync{Enabled: true, AutoPush: false, Branch: "main"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc1.Sync(); err != nil {
+		t.Fatalf("svc1 sync: %v", err)
+	}
+
+	// Machine 2 clones
+	dir2 := filepath.Join(t.TempDir(), "m2")
+	if err := PrepareRepo(NewRunner(dir2, Auth{}), bare, "main", "origin"); err != nil {
+		t.Fatal(err)
+	}
+	configureGitUser(t, dir2)
+	svc2, err := New(dir2, repository.GitSync{Enabled: true, AutoPush: false, Branch: "main"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reloaded atomic.Int32
+	svc2.SetCallbacks(nil, func() { reloaded.Add(1) })
+
+	// Machine 1 pushes a second task
+	if err := repofs.NewTaskStoreAt(tasks1).Save(taskData(3,
+		domain.Task{ID: "1", UID: "u1", Content: "one", CreatedAt: 1},
+		domain.Task{ID: "2", UID: "u2", Content: "two", CreatedAt: 2},
+	)); err != nil {
+		t.Fatal(err)
+	}
+	svc1.NotifyChanged("add u2")
+	if err := svc1.Flush(); err != nil {
+		t.Fatalf("svc1 flush: %v", err)
+	}
+
+	// Machine 2 pulls -> onReload fires
+	if err := svc2.Pull(); err != nil {
+		t.Fatalf("svc2 pull: %v", err)
+	}
+	if reloaded.Load() != 1 {
+		t.Fatalf("expected onReload callback once, got %d", reloaded.Load())
+	}
+
+	// Verify local env never carries token
+	t.Setenv(DefaultTokenEnv, fakeToken)
+	auth := NewAuth(repository.GitSync{}, "https://github.com/u/repo.git")
+	for _, entry := range auth.LocalEnv() {
+		if strings.Contains(entry, fakeToken) {
+			t.Fatalf("LocalEnv leaked token: %q", entry)
+		}
+	}
+	stripped := stripTokenEnv([]string{"PATH=/usr/bin", DefaultTokenEnv + "=" + fakeToken}, DefaultTokenEnv)
+	for _, entry := range stripped {
+		if strings.Contains(entry, fakeToken) {
+			t.Fatalf("stripTokenEnv left token: %q", entry)
 		}
 	}
 
-	// Ids stay unique even though both machines allocated from their own
-	// counter while offline.
-	seen := map[string]bool{}
-	for _, content := range aliceTasks {
-		if seen[content] {
-			t.Fatalf("duplicate task content after merge: %+v", aliceTasks)
-		}
-		seen[content] = true
-	}
-}
-
-// An archive on one machine has to reach the other, and stay out of its board.
-func TestArchivePropagatesBetweenMachines(t *testing.T) {
-	requireGit(t)
-	useBuiltMergeDriver(t)
-	remote := newBareRemote(t)
-
-	alice := newMachine(t, "alice", remote)
-	created, err := alice.svc.Create("finish the report", domain.TaskStatusTodo, false)
-	if err != nil {
+	// Deleting remote must make explicit Pull() return an error (Bug #1 regression)
+	if err := os.RemoveAll(bare); err != nil {
 		t.Fatal(err)
 	}
-	if err := alice.syncer.Sync(); err != nil {
-		t.Fatal(err)
-	}
-
-	bob := newMachine(t, "bob", remote)
-	if _, err := bob.svc.Archive(created.Id); err != nil {
-		t.Fatal(err)
-	}
-	if err := bob.syncer.Sync(); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := alice.syncer.Sync(); err != nil {
-		t.Fatal(err)
-	}
-	if got := alice.contents(t); len(got) != 0 {
-		t.Fatalf("archived task is still active on alice: %+v", got)
-	}
-	archived := domain.TaskStatusArchived
-	items, err := alice.svc.List(&archived)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(items) != 1 || items[0].Id != created.Id {
-		t.Fatalf("archived task did not reach alice: %+v", items)
-	}
-}
-
-// The merge driver has to be registered per clone; a machine that never ran
-// `sync init` still needs conflicting edits merged rather than rejected.
-func TestSyncRegistersMergeDriverOnEachClone(t *testing.T) {
-	requireGit(t)
-	useBuiltMergeDriver(t)
-	remote := newBareRemote(t)
-
-	alice := newMachine(t, "alice", remote)
-	created, err := alice.svc.Create("shared task", domain.TaskStatusTodo, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := alice.syncer.Sync(); err != nil {
-		t.Fatal(err)
-	}
-
-	bob := newMachine(t, "bob", remote)
-	if err := bob.syncer.Sync(); err != nil {
-		t.Fatal(err)
-	}
-
-	// Both edit the same task offline. Bob's edit is newer.
-	content := "edited by alice"
-	if _, err := alice.svc.Update(created.Id, task.Patch{Content: &content}); err != nil {
-		t.Fatal(err)
-	}
-	bobContent := "edited by bob"
-	if _, err := bob.svc.Update(created.Id, task.Patch{Content: &bobContent}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := alice.syncer.Sync(); err != nil {
-		t.Fatal(err)
-	}
-	// Bob is behind and has a conflicting edit: without the driver this merge
-	// would fail outright.
-	if err := bob.syncer.Sync(); err != nil {
-		t.Fatalf("bob could not merge a conflicting edit: %v", err)
-	}
-	if got := bob.contents(t); len(got) != 1 {
-		t.Fatalf("merge lost or duplicated the task: %+v", got)
-	}
-
-	driver, err := bob.syncer.Runner().run("config", "--get", mergeDriverExec)
-	if err != nil || driver != MergeDriverCommand() {
-		t.Fatalf("merge driver = %q (%v), want %q", driver, err, MergeDriverCommand())
-	}
-	attributes, err := os.ReadFile(filepath.Join(bob.dir, ".gitattributes"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(attributes) == "" {
-		t.Fatal(".gitattributes was not written")
+	if err := svc2.Pull(); err == nil {
+		t.Fatal("expected Pull() to fail when remote repository is unreachable")
 	}
 }

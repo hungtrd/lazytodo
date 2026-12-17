@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	red    = "1"
 	green  = "2"
 	yellow = "3"
 	blue   = "4"
@@ -40,6 +41,8 @@ func (t Theme) Status(status domain.TaskStatus) lipgloss.Style {
 		return style
 	}
 	switch status {
+	case domain.TaskStatusBacklog:
+		return style.Faint(true)
 	case domain.TaskStatusDoing:
 		return style.Foreground(lipgloss.Color(blue))
 	case domain.TaskStatusDone:
@@ -55,4 +58,21 @@ func (t Theme) Star() lipgloss.Style {
 		return style
 	}
 	return style.Foreground(lipgloss.Color(yellow))
+}
+
+func (t Theme) Due(urgency domain.DueUrgency) lipgloss.Style {
+	style := t.renderer.NewStyle()
+	if !t.SupportsColor() {
+		return style
+	}
+	switch urgency {
+	case domain.DueOverdue:
+		return style.Foreground(lipgloss.Color(red))
+	case domain.DueSoon:
+		return style.Foreground(lipgloss.Color(yellow))
+	case domain.DueFuture:
+		return style.Faint(true)
+	default:
+		return style
+	}
 }

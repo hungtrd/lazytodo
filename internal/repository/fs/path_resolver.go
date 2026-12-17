@@ -8,22 +8,24 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/hungtrd/lazytodo/internal/repository"
 )
 
 const (
-	defaultDirName  = ".lazytodo"
-	customDirName   = "lazytodo"
-	tasksFileName   = "tasks.jsonl"
-	configFileName  = "config.json"
-	syncLogFileName = "sync.log"
-
-	// legacyTasksFileName is the pre-v4 single-document JSON store. It is read
-	// once during migration and then removed.
-	legacyTasksFileName = "tasks.json"
+	defaultDirName   = ".lazytodo"
+	customDirName    = "lazytodo"
+	tasksFileName    = "tasks.jsonl"
+	settingsFileName = "settings.json"
+	configFileName   = "config.json"
+	syncLogFileName  = "sync.log"
+	dirOverrideEnv   = "LAZYTODO_DIR"
 )
 
 func defaultDir() (string, error) {
+	if override := strings.TrimSpace(os.Getenv(dirOverrideEnv)); override != "" {
+		return ResolveStorageRoot(override)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home dir: %w", err)
@@ -60,35 +62,36 @@ func TasksFilePath(cfg repository.Config) (string, error) {
 	return filepath.Join(cfg.StorageRoot, customDirName, tasksFileName), nil
 }
 
-// LegacyTasksFilePath returns the pre-v4 single-document JSON path that
-// corresponds to a given tasks file, so a store can migrate it on first load.
-func LegacyTasksFilePath(tasksPath string) string {
-	if strings.HasSuffix(tasksPath, ".jsonl") {
-		return strings.TrimSuffix(tasksPath, "l")
-	}
-	return filepath.Join(filepath.Dir(tasksPath), legacyTasksFileName)
+func SettingsFilePath(tasksPath string) string {
+	return filepath.Join(filepath.Dir(tasksPath), settingsFileName)
 }
 
 func ResolveStorageRoot(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "", errors.New("storage root is empty")
+		return "", domain.NewError(domain.ErrCodeInvalidInput, "storage root is empty", "")
 	}
-	if value == "~" || strings.HasPrefix(value, "~/") {
+	if value == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home dir: %w", err)
+		}
+		value = home
+	} else if strings.HasPrefix(value, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("resolve home dir: %w", err)
 		}
 		value = filepath.Join(home, strings.TrimPrefix(value, "~/"))
 	} else if strings.HasPrefix(value, "~") {
-		return "", errors.New("only ~ and ~/path home expansion are supported")
+		return "", domain.NewError(domain.ErrCodeInvalidInput, "only ~ and ~/path home expansion are supported", "")
 	}
 	abs, err := filepath.Abs(value)
 	if err != nil {
 		return "", fmt.Errorf("resolve storage root: %w", err)
 	}
 	if info, err := os.Stat(abs); err == nil && !info.IsDir() {
-		return "", fmt.Errorf("storage root %q is not a directory", abs)
+		return "", domain.NewError(domain.ErrCodeInvalidInput, fmt.Sprintf("storage root %q is not a directory", abs), "")
 	} else if err != nil && !errors.Is(err, iofs.ErrNotExist) {
 		return "", fmt.Errorf("inspect storage root: %w", err)
 	}
@@ -102,7 +105,9 @@ func EnsureTasksDir(path string) error {
 	return nil
 }
 
-func CopyTasksFile(source, destination string, force bool) (bool, error) {
+// CopyFile copies source to destination if source exists. When force is false
+// and destination already exists, it fails rather than overwriting.
+func CopyFile(source, destination string, force bool) (bool, error) {
 	if source == destination {
 		return false, nil
 	}
@@ -111,22 +116,26 @@ func CopyTasksFile(source, destination string, force bool) (bool, error) {
 		if errors.Is(err, iofs.ErrNotExist) {
 			return false, EnsureTasksDir(destination)
 		}
-		return false, fmt.Errorf("read current tasks file: %w", err)
+		return false, fmt.Errorf("read %s: %w", source, err)
 	}
 	if _, err := os.Stat(destination); err == nil && !force {
-		return false, fmt.Errorf("tasks file already exists at %s (use --force to overwrite)", destination)
+		return false, domain.NewError(
+			domain.ErrCodeStorage,
+			fmt.Sprintf("file already exists at %s (use --force to overwrite)", destination),
+			"Pass --force to overwrite the destination file.",
+		)
 	} else if err != nil && !errors.Is(err, iofs.ErrNotExist) {
-		return false, fmt.Errorf("inspect destination tasks file: %w", err)
+		return false, fmt.Errorf("inspect %s: %w", destination, err)
 	}
 	if err := atomicWriteFile(destination, data, 0o644); err != nil {
-		return false, fmt.Errorf("copy tasks file: %w", err)
+		return false, fmt.Errorf("copy to %s: %w", destination, err)
 	}
 	return true, nil
 }
 
-func RemoveTasksFile(path string) error {
+func RemoveFile(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, iofs.ErrNotExist) {
-		return fmt.Errorf("remove old tasks file: %w", err)
+		return fmt.Errorf("remove %s: %w", path, err)
 	}
 	return nil
 }
