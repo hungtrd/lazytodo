@@ -63,7 +63,7 @@ func ParseDueAt(raw string, now time.Time) (string, error) {
 	// Single "+Nh" relative hours -> exact date + HH:MM.
 	if len(fields) == 1 && strings.HasPrefix(fields[0], "+") && strings.HasSuffix(fields[0], "h") {
 		n, err := parseNonNegativeInt(fields[0][1 : len(fields[0])-1])
-		if err != nil {
+		if err != nil || n > 24*365*100 {
 			return "", invalidDueErr(raw)
 		}
 		return now.Add(time.Duration(n) * time.Hour).Format(dueDateTimeLayout), nil
@@ -109,9 +109,13 @@ func parseDateToken(tok string, now time.Time) (time.Time, error) {
 		if err == nil {
 			switch unit {
 			case 'd':
-				return today.AddDate(0, 0, n), nil
+				if n <= 365*100 {
+					return today.AddDate(0, 0, n), nil
+				}
 			case 'w':
-				return today.AddDate(0, 0, n*7), nil
+				if n <= 52*100 {
+					return today.AddDate(0, 0, n*7), nil
+				}
 			}
 		}
 	}
@@ -188,7 +192,7 @@ func DueHasTime(dueAt string) bool {
 }
 
 // dueDeadline returns the exact local instant after which a task is overdue.
-// Date-only values expire at the end of that day (23:59:59).
+// Date-only values expire at the end of that day (23:59:59.999999999).
 func dueDeadline(dueAt string, loc *time.Location) (time.Time, bool) {
 	if dueAt == "" {
 		return time.Time{}, false
@@ -201,7 +205,7 @@ func dueDeadline(dueAt string, loc *time.Location) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	return time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, 0, loc), true
+	return time.Date(t.Year(), t.Month(), t.Day(), 23, 59, 59, int(time.Second-time.Nanosecond), loc), true
 }
 
 // ClassifyDue evaluates urgency for an active task relative to now.
@@ -221,7 +225,7 @@ func ClassifyDue(dueAt string, status TaskStatus, now time.Time) DueUrgency {
 		return DueOverdue
 	}
 	// Due today or within the next 2 calendar days counts as DueSoon.
-	endSoon := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location()).AddDate(0, 0, 2)
+	endSoon := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, int(time.Second-time.Nanosecond), now.Location()).AddDate(0, 0, 2)
 	if !deadline.After(endSoon) {
 		return DueSoon
 	}
@@ -241,13 +245,12 @@ func DueOnOrBefore(taskDue, cutoff string, loc *time.Location) bool {
 	if !ok {
 		return false
 	}
-	// For a date-only task compared against a date-only cutoff, compare dates directly.
-	if !DueHasTime(taskDue) && !DueHasTime(cutoff) {
-		return taskDue <= cutoff
-	}
 	taskInstant, ok := dueDeadline(taskDue, loc)
 	if !ok {
 		return false
+	}
+	if !DueHasTime(taskDue) && !DueHasTime(cutoff) {
+		return taskDue <= cutoff
 	}
 	if !DueHasTime(taskDue) {
 		// Date-only task starts at 00:00 of its day; compare its date <= cutoff date.
@@ -256,8 +259,8 @@ func DueOnOrBefore(taskDue, cutoff string, loc *time.Location) bool {
 	return !taskInstant.After(cutInstant)
 }
 
-// FormatDueShort produces a compact label for TUI rows (e.g. "today", "14:30",
-// "tmrw 09:00", "Dec 20", "Dec 20 14:30").
+// FormatDueShort produces a compact label for TUI rows (e.g. "today",
+// "today 14:30", "tmrw 09:00", "Dec 20", "Dec 20 14:30").
 func FormatDueShort(dueAt string, now time.Time) string {
 	if dueAt == "" {
 		return ""

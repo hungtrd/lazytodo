@@ -169,11 +169,23 @@ func (m Model) renderColumn(st domain.TaskStatus, w, h int) string {
 	// Handle empty states matching Artboards 04, 11, 12!
 	switch {
 	case m.totalActiveCount() == 0 && st == domain.TaskStatusTodo:
-		emptyLines := []string{
-			"",
-			" " + t.textMuted.Render("No tasks yet."),
-			" " + renderKeyPair(t, "n ", "create your first task"),
-			" " + renderKeyPair(t, "? ", "all shortcuts"),
+		blCount := len(m.allTasks[domain.TaskStatusBacklog])
+		var emptyLines []string
+		if blCount > 0 {
+			emptyLines = []string{
+				"",
+				" " + t.textMuted.Render("No active tasks."),
+				" " + renderKeyPair(t, "n ", "create a task"),
+				" " + renderKeyPair(t, "B ", fmt.Sprintf("open backlog (%d)", blCount)),
+				" " + renderKeyPair(t, "? ", "all shortcuts"),
+			}
+		} else {
+			emptyLines = []string{
+				"",
+				" " + t.textMuted.Render("No tasks yet."),
+				" " + renderKeyPair(t, "n ", "create your first task"),
+				" " + renderKeyPair(t, "? ", "all shortcuts"),
+			}
 		}
 		for r := 0; r < bodyH; r++ {
 			cell := ""

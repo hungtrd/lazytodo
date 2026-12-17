@@ -416,19 +416,52 @@ func (f *editFormModel) toPatch() (app.Patch, bool, error) {
 	return p, changed, nil
 }
 
-// render renders Artboard 06 (80 × 21 clamped to terminal size).
+// render renders Artboard 06 (80 × 21 clamped cleanly down to 60 × 16).
 func (f *editFormModel) render(t uiTheme, termW, termH int) string {
 	w := min(80, max(54, termW-4))
+	if termW >= 58 && termW-4 < 56 {
+		w = termW - 2
+	}
 	innerW := w - 2
 	boxW := max(24, innerW-4) // 2-cell side padding inside modal
 
-	f.content.Width = max(16, boxW-4)
-	f.space.Width = 18
-	f.tags.Width = 20
-	f.due.Width = 20
+	// Determine whether we need compact vertical chrome to stay within termH.
+	compactV := termH > 0 && termH < 22
+	narrowW := innerW < 68
+
+	// bubbles/textinput renders Width+1 cells (extra cursor cell), so set Width = boxInner - 1
+	// so bracket() never appends a spurious trailing ellipsis when text fits.
+	contentInnerW := max(16, boxW-4)
+	f.content.Width = contentInnerW - 1
+
+	spaceInnerW := 18
+	if narrowW {
+		// Compact meta row: "▸ Space [ <space> ] ▸◀ Archived ▶ ▸Star [★ on]"
+		// Fixed non-space cells: 8 + 4 + 1 + 1 + 12 + 1 + 1 + 5 + 8 = 41
+		spaceInnerW = max(10, min(18, innerW-42))
+	}
+	f.space.Width = spaceInnerW - 1
+
+	tagsInnerW := min(20, max(12, innerW-16))
+	f.tags.Width = tagsInnerW - 1
+
+	dueInnerW := min(20, max(16, innerW-16))
+	f.due.Width = dueInnerW - 1
+
 	f.notes.SetWidth(max(20, boxW-4))
+	// Calculate exact notesH so total modal height never exceeds termH.
+	// Spacious chrome: 16 lines + notesH; Compact chrome: 12 lines + notesH (+1 if errMsg).
 	notesH := 5
-	if termH > 0 && termH < 24 {
+	if compactV {
+		chrome := 12
+		if f.errMsg != "" {
+			chrome++
+		}
+		notesH = max(1, termH-chrome)
+		if notesH > 5 {
+			notesH = 5
+		}
+	} else if termH > 0 && termH < 24 {
 		notesH = max(3, termH-17)
 	}
 	f.notes.SetHeight(notesH)
@@ -467,16 +500,20 @@ func (f *editFormModel) render(t uiTheme, termW, termH int) string {
 
 	lines := []string{
 		t.renderTopBorder(w, title, topRight, true, false),
-		t.wrapBoxLine(w, "", true, false),
+	}
+	if !compactV {
+		lines = append(lines, t.wrapBoxLine(w, "", true, false))
 	}
 
 	// Content field
 	lines = append(lines, t.wrapBoxLine(w, mark(efContent)+" "+t.textBold.Render("Content"), true, false))
-	lines = append(lines, t.wrapBoxLine(w, "  "+bracket(efContent, f.content.View(), boxW-4), true, false))
-	lines = append(lines, t.wrapBoxLine(w, "", true, false))
+	lines = append(lines, t.wrapBoxLine(w, "  "+bracket(efContent, f.content.View(), contentInnerW), true, false))
+	if !compactV {
+		lines = append(lines, t.wrapBoxLine(w, "", true, false))
+	}
 
 	// Space + Status + Star row
-	spaceBox := bracket(efSpace, f.space.View(), 18)
+	spaceBox := bracket(efSpace, f.space.View(), spaceInnerW)
 	statusVal := t.statusStyle(f.status, f.focus == efStatus).Render(statusTitle(f.status))
 	arrowSt := t.mutedBorder
 	if f.focus == efStatus {
@@ -490,21 +527,38 @@ func (f *editFormModel) render(t uiTheme, termW, termH int) string {
 	}
 	starCtrl := bracket(efStarred, starTxt, 4)
 
-	metaRow := mark(efSpace) + " " + t.textMuted.Render("Space ") + spaceBox +
-		"  " + mark(efStatus) + t.textMuted.Render("Status ") + statusCtrl +
-		"  " + mark(efStarred) + t.textMuted.Render("Star ") + starCtrl
+	var metaRow string
+	if narrowW {
+		metaRow = mark(efSpace) + " " + t.textMuted.Render("Space ") + spaceBox +
+			" " + mark(efStatus) + statusCtrl +
+			" " + mark(efStarred) + t.textMuted.Render("Star ") + starCtrl
+	} else {
+		metaRow = mark(efSpace) + " " + t.textMuted.Render("Space ") + spaceBox +
+			"  " + mark(efStatus) + t.textMuted.Render("Status ") + statusCtrl +
+			"  " + mark(efStarred) + t.textMuted.Render("Star ") + starCtrl
+	}
 	lines = append(lines, t.wrapBoxLine(w, metaRow, true, false))
 
 	// Tags row
-	tagsBox := bracket(efTags, f.tags.View(), 20)
-	tagsRow := mark(efTags) + " " + t.textMuted.Render("Tags  ") + tagsBox + "   " + t.textMuted.Render("comma separated "+glyphDot+" # optional")
+	tagsBox := bracket(efTags, f.tags.View(), tagsInnerW)
+	tagsRow := mark(efTags) + " " + t.textMuted.Render("Tags  ") + tagsBox
+	if !narrowW {
+		tagsRow += "   " + t.textMuted.Render("comma separated "+glyphDot+" # optional")
+	}
 	lines = append(lines, t.wrapBoxLine(w, tagsRow, true, false))
 
 	// Due row
-	dueBox := bracket(efDue, f.due.View(), 20)
-	dueRow := mark(efDue) + " " + t.textMuted.Render("Due   ") + dueBox + "   " + t.textMuted.Render("YYYY-MM-DD [HH:MM] "+glyphDot+" today "+glyphDot+" +3d")
+	dueBox := bracket(efDue, f.due.View(), dueInnerW)
+	dueRow := mark(efDue) + " " + t.textMuted.Render("Due   ") + dueBox
+	if !narrowW {
+		dueRow += "   " + t.textMuted.Render("YYYY-MM-DD [HH:MM] "+glyphDot+" today "+glyphDot+" +3d")
+	} else {
+		dueRow += "  " + t.textMuted.Render("YYYY-MM-DD [HH:MM]")
+	}
 	lines = append(lines, t.wrapBoxLine(w, dueRow, true, false))
-	lines = append(lines, t.wrapBoxLine(w, "", true, false))
+	if !compactV {
+		lines = append(lines, t.wrapBoxLine(w, "", true, false))
+	}
 
 	// Notes header + framed textarea
 	notesHdrLeft := mark(efNotes) + " " + t.textBold.Render("Notes")
@@ -531,7 +585,7 @@ func (f *editFormModel) render(t uiTheme, termW, termH int) string {
 
 	if f.errMsg != "" {
 		lines = append(lines, t.wrapBoxLine(w, "  "+t.errStyle.Render(glyphWarn+" "+f.errMsg), true, false))
-	} else {
+	} else if !compactV {
 		lines = append(lines, t.wrapBoxLine(w, "", true, false))
 	}
 

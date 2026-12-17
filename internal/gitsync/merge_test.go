@@ -251,4 +251,66 @@ func TestMergeTaskData_DueAtAndCompletedAt(t *testing.T) {
 	if got2.Status != domain.TaskStatusTodo || got2.CompletedAt != 0 || got2.Content != "Ship release v2" {
 		t.Fatalf("unexpected reopened merge result: %+v", got2)
 	}
+
+	// Archive (newer) vs Reopen (older) on a Done task preserves CompletedAt commutatively.
+	doneBase := domain.Task{
+		ID: "1", UID: "u2", Content: "Done item", Status: domain.TaskStatusDone,
+		CompletedAt: 100, CreatedAt: 10, UpdatedAt: 100,
+	}
+	archivedSide := doneBase.Clone()
+	archivedSide.Status = domain.TaskStatusArchived
+	archivedSide.ArchivedAt = 200
+	archivedSide.UpdatedAt = 200
+	reopenSide := doneBase.Clone()
+	reopenSide.Status = domain.TaskStatusTodo
+	reopenSide.CompletedAt = 0
+	reopenSide.UpdatedAt = 150
+
+	mAB, err := MergeTaskData(taskData(2, doneBase), taskData(2, archivedSide), taskData(2, reopenSide))
+	if err != nil {
+		t.Fatalf("merge archive vs reopen AB: %v", err)
+	}
+	mBA, err := MergeTaskData(taskData(2, doneBase), taskData(2, reopenSide), taskData(2, archivedSide))
+	if err != nil {
+		t.Fatalf("merge archive vs reopen BA: %v", err)
+	}
+	gAB, _ := findByUID(t, mAB, "u2")
+	gBA, _ := findByUID(t, mBA, "u2")
+	if gAB.Status != domain.TaskStatusArchived || gAB.CompletedAt != 100 || !domain.EqualTasks(gAB, gBA) {
+		t.Fatalf("expected commutative Archived with CompletedAt=100:\nAB=%+v\nBA=%+v", gAB, gBA)
+	}
+
+	// No-ancestor equal-timestamp merge must be commutative even when only Status/Star/Tags differ.
+	noBaseA := domain.Task{ID: "1", UID: "u3", Content: "Same", Status: domain.TaskStatusBacklog, CreatedAt: 50, UpdatedAt: 50}
+	noBaseB := domain.Task{ID: "1", UID: "u3", Content: "Same", Status: domain.TaskStatusDone, CompletedAt: 50, CreatedAt: 50, UpdatedAt: 50}
+	nbAB, err := MergeTaskData(taskData(2), taskData(2, noBaseA), taskData(2, noBaseB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nbBA, err := MergeTaskData(taskData(2), taskData(2, noBaseB), taskData(2, noBaseA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rAB, _ := findByUID(t, nbAB, "u3")
+	rBA, _ := findByUID(t, nbBA, "u3")
+	if !domain.EqualTasks(rAB, rBA) {
+		t.Fatalf("no-ancestor merge not commutative:\nAB=%+v\nBA=%+v", rAB, rBA)
+	}
+
+	// Also commutative when only CreatedAt / UpdatedAt differ under equal stamp.
+	tsA := domain.Task{ID: "1", UID: "u4", Content: "Same", Status: domain.TaskStatusDone, CompletedAt: 80, CreatedAt: 10, UpdatedAt: 40}
+	tsB := domain.Task{ID: "1", UID: "u4", Content: "Same", Status: domain.TaskStatusDone, CompletedAt: 80, CreatedAt: 20, UpdatedAt: 30}
+	tsAB, err := MergeTaskData(taskData(2), taskData(2, tsA), taskData(2, tsB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tsBA, err := MergeTaskData(taskData(2), taskData(2, tsB), taskData(2, tsA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tAB, _ := findByUID(t, tsAB, "u4")
+	tBA, _ := findByUID(t, tsBA, "u4")
+	if !domain.EqualTasks(tAB, tBA) {
+		t.Fatalf("no-ancestor timestamp tie-break not commutative:\nAB=%+v\nBA=%+v", tAB, tBA)
+	}
 }

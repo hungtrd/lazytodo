@@ -124,7 +124,7 @@ func writeTaskTable(w io.Writer, tasks []domain.Task, theme terminalstyle.Theme)
 			contentCell = appendContentSuffix(contentCell, strings.Join(suffix, " "))
 		}
 		rows = append(rows, taskTableRow{
-			cells:      [7]string{item.ID, item.Status.String(), sanitizeTerminal(space), star, due, contentCell, formatTime(updated)},
+			cells:      [7]string{sanitizeTerminal(item.ID), item.Status.String(), sanitizeTerminal(space), star, sanitizeTerminal(due), contentCell, formatTime(updated)},
 			status:     item.Status,
 			starred:    item.IsStarred,
 			dueUrgency: domain.ClassifyDue(item.DueAt, item.Status, now),
@@ -254,34 +254,34 @@ func writeTaskDetail(w io.Writer, item domain.Task, asJSON bool) error {
 		}
 		tags = strings.Join(formatted, " ")
 	}
-	fmt.Fprintf(w, "ID:      %s\n", item.ID)
-	fmt.Fprintf(w, "UID:     %s\n", item.UID)
-	fmt.Fprintf(w, "Status:  %s\n", status)
-	fmt.Fprintf(w, "Space:   %s\n", sanitizeTerminal(space))
-	fmt.Fprintf(w, "Tags:    %s\n", sanitizeTerminal(tags))
-	fmt.Fprintf(w, "Starred: %s\n", starred)
+	fmt.Fprintf(w, "ID:        %s\n", sanitizeTerminal(item.ID))
+	fmt.Fprintf(w, "UID:       %s\n", sanitizeTerminal(item.UID))
+	fmt.Fprintf(w, "Status:    %s\n", status)
+	fmt.Fprintf(w, "Space:     %s\n", sanitizeTerminal(space))
+	fmt.Fprintf(w, "Tags:      %s\n", sanitizeTerminal(tags))
+	fmt.Fprintf(w, "Starred:   %s\n", starred)
 	if item.DueAt != "" {
 		urgency := domain.ClassifyDue(item.DueAt, item.Status, time.Now())
-		dueText := item.DueAt
+		dueText := sanitizeTerminal(item.DueAt)
 		if urgency == domain.DueOverdue {
 			dueText += " (overdue)"
 		}
-		fmt.Fprintf(w, "Due:     %s\n", theme.Due(urgency).Render(dueText))
+		fmt.Fprintf(w, "Due:       %s\n", theme.Due(urgency).Render(dueText))
 	}
-	fmt.Fprintf(w, "Content: %s\n", indentContinuation(sanitizeTerminal(item.Content), "         "))
+	fmt.Fprintf(w, "Content:   %s\n", indentContinuation(sanitizeTerminal(item.Content), "           "))
 	if strings.TrimSpace(item.Notes) != "" {
-		fmt.Fprintf(w, "Notes:   %s\n", indentContinuation(sanitizeTerminal(item.Notes), "         "))
+		fmt.Fprintf(w, "Notes:     %s\n", indentContinuation(sanitizeTerminal(item.Notes), "           "))
 	}
-	fmt.Fprintf(w, "Created: %s\n", formatTime(item.CreatedAt))
+	fmt.Fprintf(w, "Created:   %s\n", formatTime(item.CreatedAt))
 	if item.StartedAt != 0 {
-		fmt.Fprintf(w, "Started: %s\n", formatTime(item.StartedAt))
+		fmt.Fprintf(w, "Started:   %s\n", formatTime(item.StartedAt))
 	}
 	if item.CompletedAt != 0 {
 		fmt.Fprintf(w, "Completed: %s\n", formatTime(item.CompletedAt))
 	}
-	fmt.Fprintf(w, "Updated: %s\n", formatTime(item.UpdatedAt))
+	fmt.Fprintf(w, "Updated:   %s\n", formatTime(item.UpdatedAt))
 	if item.ArchivedAt != 0 {
-		fmt.Fprintf(w, "Archived: %s\n", formatTime(item.ArchivedAt))
+		fmt.Fprintf(w, "Archived:  %s\n", formatTime(item.ArchivedAt))
 	}
 	return nil
 }

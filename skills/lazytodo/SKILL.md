@@ -55,8 +55,8 @@ IDs across machines.
 | `lazytodo edit <id\|uid> [--content <text>] [-s <status>] [--space <space> \| --here \| --clear-space] [--due <expr> \| --clear-due] [--add-tag <t,...>] [--remove-tag <t,...>] [-t <t,...>] [--notes <text> \| --append-note <text> [--timestamp]] [--star \| --unstar] --json` | Update fields. Prefer `--add-tag`/`--remove-tag` and `--append-note` to avoid overwriting existing metadata. |
 | `lazytodo delete <id\|uid> --yes --json` | Archive a task. Aliases: `del`, `rm`. |
 | `lazytodo restore <id\|uid> [-s backlog\|todo\|doing\|done] --json` | Restore an archived task (defaults to `todo`). |
-| `lazytodo spaces --json` | List active spaces and task counts. |
-| `lazytodo tags [--space <space> \| --here] --json` | List active tags and task counts. |
+| `lazytodo spaces --json` | List non-archived spaces and task counts (includes backlog). |
+| `lazytodo tags [--space <space> \| --here] --json` | List non-archived tags and task counts (includes backlog). |
 | `lazytodo bindings --json` | Read-only list of directory-to-space bindings. |
 | `lazytodo sync status --json` | Read-only check of git sync state. |
 | `lazytodo sync pull --json` / `lazytodo sync now --json` | Pull remote updates or push pending commits against the configured remote. |
@@ -85,7 +85,7 @@ return an array:
   "uid": "22bf01a328953832",
   "content": "Fix auth timeout",
   "notes": "Reproduced on staging",
-  "status": "doing",
+  "status": "done",
   "space": "work/iam",
   "tags": ["bug", "urgent"],
   "is_starred": true,

@@ -57,33 +57,49 @@ func (m Model) renderBacklogView(mainH int) string {
 	innerW := w - 2
 	idW := 5
 	spaceW := min(18, max(8, innerW/5))
-	tagsW := min(18, max(0, innerW/5))
-	if innerW < 76 {
-		tagsW = 0
-	}
+	const minBacklogContentW = 14
+	// Base fixed width: " " + cursor(1) + " " + star(1) + " " + id(idW) + "  " + space(spaceW) + "  " + content + " " + notes(1) + " "
+	baseFixedW := 1 + 1 + 1 + 1 + 1 + idW + 2 + spaceW + 2 + 1 + 1 + 1
+	rem := innerW - baseFixedW
+
+	// Priority: CONTENT >= 14 -> DUE (full or compact) -> TAGS.
 	dueW := 0
-	if innerW >= 68 {
-		for _, tk := range items {
-			if tk.DueAt == "" {
-				continue
-			}
-			if dw := lipgloss.Width(domain.FormatDueShort(tk.DueAt, now)); dw > dueW {
-				dueW = dw
-			}
+	compactDue := false
+	maxDueFull, maxDueCompact := 0, 0
+	for _, tk := range items {
+		if tk.DueAt == "" {
+			continue
 		}
-		if dueW > 0 {
-			dueW = min(maxRowDueWidth, max(dueW, 3))
+		if dw := lipgloss.Width(domain.FormatDueShort(tk.DueAt, now)); dw > maxDueFull {
+			maxDueFull = dw
+		}
+		if dw := lipgloss.Width(formatDueCompact(tk.DueAt, now)); dw > maxDueCompact {
+			maxDueCompact = dw
 		}
 	}
-	// Layout: " " + cursor(1) + " " + star(1) + " " + id(idW) + "  " + space(spaceW) + ["  " + tags(tagsW)] + ["  " + due(dueW)] + "  " + content + " " + notes(1) + " "
-	fixedW := 1 + 1 + 1 + 1 + 1 + idW + 2 + spaceW + 2 + 1 + 1 + 1
-	if tagsW > 0 {
-		fixedW += 2 + tagsW
+	if maxDueFull > 0 {
+		fullW := min(maxRowDueWidth, max(maxDueFull, 3))
+		compW := min(maxRowDueWidth, max(maxDueCompact, 3))
+		if rem-(2+fullW) >= minBacklogContentW {
+			dueW = fullW
+			rem -= 2 + dueW
+		} else if rem-(2+compW) >= minBacklogContentW {
+			dueW = compW
+			compactDue = true
+			rem -= 2 + dueW
+		}
 	}
-	if dueW > 0 {
-		fixedW += 2 + dueW
+
+	tagsW := 0
+	wantTagsW := min(18, max(8, innerW/5))
+	if rem-(2+wantTagsW) >= minBacklogContentW {
+		tagsW = wantTagsW
+		rem -= 2 + tagsW
+	} else if avail := rem - minBacklogContentW - 2; avail >= 8 {
+		tagsW = avail
+		rem -= 2 + tagsW
 	}
-	contentW := max(12, innerW-fixedW)
+	contentW := max(1, rem)
 
 	hdrParts := []string{
 		fmt.Sprintf("     %-*s", idW, "ID"),
@@ -126,7 +142,7 @@ func (m Model) renderBacklogView(mainH int) string {
 		}
 	default:
 		_, activeTags := parseLiveFilter(m.filterRaw)
-		rl := rowLayout{activeTags: activeTags, now: now}
+		rl := rowLayout{activeTags: activeTags, now: now, compactDue: compactDue}
 		for r := 0; r < dataH; r++ {
 			idx := scroll + r
 			if idx >= len(items) {
@@ -175,7 +191,11 @@ func renderBacklogRow(t uiTheme, tk domain.Task, rl rowLayout, sel bool, innerW,
 
 	var dueCell string
 	if dueW > 0 {
-		dueText := truncateCell(domain.FormatDueShort(tk.DueAt, rl.now), dueW)
+		dueLbl := domain.FormatDueShort(tk.DueAt, rl.now)
+		if rl.compactDue {
+			dueLbl = formatDueCompact(tk.DueAt, rl.now)
+		}
+		dueText := truncateCell(dueLbl, dueW)
 		dueSt := t.dueStyle(domain.ClassifyDue(tk.DueAt, tk.Status, rl.now))
 		dueCell = t.withSel(dueSt, sel).Render(dueText) + t.selSpace(dueW-lipgloss.Width(dueText), sel)
 	}
@@ -213,6 +233,7 @@ func renderBacklogRow(t uiTheme, tk domain.Task, rl rowLayout, sel bool, innerW,
 	b.WriteString(contentCell)
 	b.WriteString(t.selSpace(1, sel))
 	b.WriteString(notesCell)
+	b.WriteString(t.selSpace(1, sel))
 
 	if curW := lipgloss.Width(b.String()); curW < innerW {
 		b.WriteString(t.selSpace(innerW-curW, sel))

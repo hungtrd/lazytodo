@@ -62,7 +62,7 @@ func TestWriteTaskDetail_ShowsAllFields(t *testing.T) {
 		t.Fatalf("writeTaskDetail: %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"UID:     1122334455667788", "Space:   personal/lazytodo", "Tags:    #release", "Due:     2026-12-25 14:30", "Notes:   Line 1\n         Line 2", "Started:", "Completed:"} {
+	for _, want := range []string{"UID:       1122334455667788", "Space:     personal/lazytodo", "Tags:      #release", "Due:       2026-12-25 14:30", "Notes:     Line 1\n           Line 2", "Started:   ", "Completed: "} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in detail output:\n%s", want, out)
 		}

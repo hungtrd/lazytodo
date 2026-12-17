@@ -678,6 +678,10 @@ func (m Model) updateArchiveView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "A", "esc":
 		m.view = viewBoard
 		return m, nil
+	case "B":
+		m.view = viewBacklog
+		m.reloadFromStore(false)
+		return m, nil
 	case "?":
 		m.overlay = overlayHelp
 		m.helpScroll = 0

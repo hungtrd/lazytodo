@@ -587,3 +587,92 @@ func TestUI_DueAtFormBoardDetailAndCompletedAt(t *testing.T) {
 		t.Fatalf("expected DUE column and value in backlog view:\n%s", blView)
 	}
 }
+
+func TestUI_QARegressionsDetailEditFormBacklogAndNarrow(t *testing.T) {
+	m, eng, _ := newTestModel(t, false)
+	tk, _ := eng.Create(app.CreateInput{
+		Content: "Task to edit",
+		Notes:   "Some notes",
+		Status:  domain.TaskStatusTodo,
+		Space:   "work/iam",
+		Tags:    []string{"bug", "urgent"},
+		DueAt:   "2026-12-25 14:30",
+	})
+	_ = eng.Move(tk.UID, domain.TaskStatusDoing)
+	_ = eng.Move(tk.UID, domain.TaskStatusDone)
+	m.reloadFromStore(false)
+	m.focused = domain.TaskStatusDone
+
+	// Bug #1: Detail wraps timestamps cleanly so Completed + Updated are never truncated.
+	m.width, m.height = 160, 40
+	m, _ = pressKeys(m, "enter")
+	detView := ansi.Strip(m.View())
+	doneTask, _ := eng.Get(tk.UID)
+	wantCompleted := "Completed " + fmtTimestamp(doneTask.CompletedAt)
+	for _, want := range []string{"Created ", "Started ", wantCompleted, "Updated "} {
+		if !strings.Contains(detView, want) {
+			t.Fatalf("Detail truncated timestamp %q:\n%s", want, detView)
+		}
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// Bug #2: Edit form must not render spurious trailing "…" inside inputs that fit.
+	m.width, m.height = 120, 30
+	m, _ = pressKeys(m, "e")
+	editView := ansi.Strip(m.View())
+	if strings.Contains(editView, "…") {
+		t.Fatalf("Edit form rendered spurious ellipsis on short inputs:\n%s", editView)
+	}
+
+	// Bug #6: Edit form at minimum supported size 60x16 must keep Star, ctrl+s, and bottom border.
+	m.width, m.height = 60, 16
+	narrowEdit := ansi.Strip(m.View())
+	if lines := strings.Split(narrowEdit, "\n"); len(lines) != 16 {
+		t.Fatalf("expected 16 lines at 60x16, got %d", len(lines))
+	}
+	for _, want := range []string{"Star", "ctrl+s", "╰"} {
+		if !strings.Contains(narrowEdit, want) {
+			t.Fatalf("Edit modal at 60x16 clipped %q:\n%s", want, narrowEdit)
+		}
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// Bug #3: Backlog view at narrow widths 78..80 with long DUE must keep notes glyph "≡" visible.
+	_, _ = eng.Create(app.CreateInput{
+		Content: "Backlog item with notes",
+		Notes:   "Has details",
+		Status:  domain.TaskStatusBacklog,
+		Space:   "work/iam",
+		Tags:    []string{"idea", "v2"},
+		DueAt:   "2027-01-15 14:30",
+	})
+	m.reloadFromStore(false)
+	m, _ = pressKeys(m, "B")
+	for _, w := range []int{78, 79, 80} {
+		m.width, m.height = w, 24
+		blView := ansi.Strip(m.View())
+		if !strings.Contains(blView, glyphNotes) {
+			t.Fatalf("Backlog view at width %d clipped notes glyph %q:\n%s", w, glyphNotes, blView)
+		}
+	}
+
+	// UX: Archive view supports pressing 'B' to jump directly to Backlog view.
+	m, _ = pressKeys(m, "A")
+	if m.view != viewArchive {
+		t.Fatalf("expected viewArchive, got %v", m.view)
+	}
+	m, _ = pressKeys(m, "B")
+	if m.view != viewBacklog {
+		t.Fatalf("expected pressing 'B' in Archive view to open Backlog view, got %v", m.view)
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// UX: Board with 0 active tasks and >=1 backlog task guides user to open Backlog.
+	_, _ = eng.Archive(tk.UID)
+	m.reloadFromStore(false)
+	m.width, m.height = 120, 30
+	emptyBoard := ansi.Strip(m.View())
+	if !strings.Contains(emptyBoard, "open backlog (1)") || !strings.Contains(emptyBoard, "B backlog") {
+		t.Fatalf("expected backlog guidance on board when only backlog tasks exist:\n%s", emptyBoard)
+	}
+}

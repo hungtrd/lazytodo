@@ -244,6 +244,7 @@ func (m Model) renderFooter() string {
 		items = []string{
 			renderKeyPair(t, "n", "new"),
 			renderKeyPair(t, "p", "space"),
+			renderKeyPair(t, "B", "backlog"),
 			renderKeyPair(t, "?", "help"),
 			renderKeyPair(t, "q", "quit"),
 		}

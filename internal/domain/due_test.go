@@ -47,6 +47,9 @@ func TestParseDueAt(t *testing.T) {
 		{"++3d", "", true},
 		{"-2d", "", true},
 		{"+2h 14:00", "", true},
+		{"+3000000h", "", true},
+		{"+999999d", "", true},
+		{"+999999w", "", true},
 		{"next-week", "", true},
 		{"2026-12-25 14:30 extra", "", true},
 	}
@@ -100,6 +103,16 @@ func TestClassifyDue(t *testing.T) {
 			t.Fatalf("%s: ClassifyDue(%q, %v)=%v want %v", tc.name, tc.dueAt, tc.status, got, tc.want)
 		}
 	}
+
+	// Sub-second boundary on last second of due day must stay DueSoon, not DueOverdue.
+	lateToday := time.Date(2026, 12, 17, 23, 59, 59, 500_000_000, loc)
+	if got := ClassifyDue("2026-12-17", TaskStatusTodo, lateToday); got != DueSoon {
+		t.Fatalf("expected DueSoon at 23:59:59.500 of due date, got %v", got)
+	}
+	nextMidnight := time.Date(2026, 12, 18, 0, 0, 0, 0, loc)
+	if got := ClassifyDue("2026-12-17", TaskStatusTodo, nextMidnight); got != DueOverdue {
+		t.Fatalf("expected DueOverdue at 00:00:00 of next day, got %v", got)
+	}
 }
 
 func TestDueOnOrBefore(t *testing.T) {
@@ -125,6 +138,10 @@ func TestDueOnOrBefore(t *testing.T) {
 	}
 	if !DueOnOrBefore("2026-12-20", "2026-12-20 14:00", loc) {
 		t.Fatal("date-only task on cutoff date should match")
+	}
+	// Malformed taskDue must never match date-only cutoff.
+	if DueOnOrBefore("0000", "2026-12-25", loc) || DueOnOrBefore("2026-01", "2026-12-25", loc) {
+		t.Fatal("malformed taskDue must not match DueOnOrBefore")
 	}
 }
 

@@ -73,7 +73,7 @@ func (d *detailModel) render(t uiTheme, termW, termH int) string {
 		metaDue = t.textMuted.Render("Due    ") + t.dueStyle(urgency).Render(dueText)
 	}
 
-	// Metadata row 2: timestamps
+	// Metadata row 2: timestamps (wrapped cleanly across lines so nothing clips at 80 cols)
 	tsParts := []string{"Created " + fmtTimestamp(d.task.CreatedAt)}
 	if d.task.StartedAt != 0 {
 		tsParts = append(tsParts, "Started "+fmtTimestamp(d.task.StartedAt))
@@ -87,7 +87,24 @@ func (d *detailModel) render(t uiTheme, termW, termH int) string {
 	if d.task.ArchivedAt != 0 {
 		tsParts = append(tsParts, "Archived "+fmtTimestamp(d.task.ArchivedAt))
 	}
-	meta2 := t.textMuted.Render(strings.Join(tsParts, " "+glyphDot+" "))
+	tsSep := " " + glyphDot + " "
+	var tsLines []string
+	curTS := ""
+	for _, part := range tsParts {
+		if curTS == "" {
+			curTS = part
+			continue
+		}
+		if lipgloss.Width(curTS+tsSep+part) <= contentW {
+			curTS += tsSep + part
+		} else {
+			tsLines = append(tsLines, curTS)
+			curTS = part
+		}
+	}
+	if curTS != "" {
+		tsLines = append(tsLines, curTS)
+	}
 
 	// Prepare Notes lines (wrapped cleanly to contentW).
 	var noteLines []string
@@ -96,9 +113,9 @@ func (d *detailModel) render(t uiTheme, termW, termH int) string {
 	}
 
 	// Fixed chrome height:
-	// top(1) + blank(1) + contentLines + blank(1) + meta1(1) + [metaDue(1)] + meta2(1) + blank(1)
-	// + notesDivider(1) + footerDivider(1) + footer(1) + bottom(1) = 9 + len(contentLines) [+1]
-	fixedH := 9 + len(contentLines)
+	// top(1) + blank(1) + contentLines + blank(1) + meta1(1) + [metaDue(1)] + tsLines + blank(1)
+	// + notesDivider(1) + footerDivider(1) + footer(1) + bottom(1) = 8 + len(contentLines) + len(tsLines) [+1]
+	fixedH := 8 + len(contentLines) + len(tsLines)
 	if metaDue != "" {
 		fixedH++
 	}
@@ -130,7 +147,9 @@ func (d *detailModel) render(t uiTheme, termW, termH int) string {
 	if metaDue != "" {
 		lines = append(lines, t.wrapBoxLine(w, "  "+metaDue, true, false))
 	}
-	lines = append(lines, t.wrapBoxLine(w, "  "+meta2, true, false))
+	for _, tl := range tsLines {
+		lines = append(lines, t.wrapBoxLine(w, "  "+t.textMuted.Render(tl), true, false))
+	}
 	lines = append(lines, t.wrapBoxLine(w, "", true, false))
 
 	notesRight := t.textMuted.Render("empty")

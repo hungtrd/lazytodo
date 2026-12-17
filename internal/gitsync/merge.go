@@ -260,11 +260,23 @@ func mergeTaskFields(base, ours, theirs domain.Task) domain.Task {
 	} else if out.ArchivedAt == 0 {
 		out.ArchivedAt = max(ours.ArchivedAt, theirs.ArchivedAt, ours.UpdatedAt, theirs.UpdatedAt)
 	}
-	if out.Status == domain.TaskStatusDone {
+	switch out.Status {
+	case domain.TaskStatusDone:
 		if out.CompletedAt == 0 {
 			out.CompletedAt = max(ours.CompletedAt, theirs.CompletedAt, ours.UpdatedAt, theirs.UpdatedAt)
 		}
-	} else if out.Status != domain.TaskStatusArchived {
+	case domain.TaskStatusArchived:
+		if out.CompletedAt == 0 {
+			var archCompleted int64
+			if ours.Status == domain.TaskStatusArchived {
+				archCompleted = max(archCompleted, ours.CompletedAt)
+			}
+			if theirs.Status == domain.TaskStatusArchived {
+				archCompleted = max(archCompleted, theirs.CompletedAt)
+			}
+			out.CompletedAt = archCompleted
+		}
+	default:
 		out.CompletedAt = 0
 	}
 	out.CreatedAt = minNonZero(ours.CreatedAt, theirs.CreatedAt)
@@ -516,7 +528,36 @@ func taskWins(candidate, current domain.Task) bool {
 	if candidate.Space != current.Space {
 		return candidate.Space > current.Space
 	}
-	return candidate.DueAt > current.DueAt
+	if candidate.DueAt != current.DueAt {
+		return candidate.DueAt > current.DueAt
+	}
+	if candidate.Status != current.Status {
+		return candidate.Status > current.Status
+	}
+	if candidate.IsStarred != current.IsStarred {
+		return candidate.IsStarred
+	}
+	if candidate.CompletedAt != current.CompletedAt {
+		return candidate.CompletedAt > current.CompletedAt
+	}
+	if candidate.StartedAt != current.StartedAt {
+		return candidate.StartedAt > current.StartedAt
+	}
+	if candidate.ArchivedAt != current.ArchivedAt {
+		return candidate.ArchivedAt > current.ArchivedAt
+	}
+	if candidate.UpdatedAt != current.UpdatedAt {
+		return candidate.UpdatedAt > current.UpdatedAt
+	}
+	if candidate.CreatedAt != current.CreatedAt {
+		return candidate.CreatedAt > current.CreatedAt
+	}
+	candTags := strings.Join(candidate.Tags, ",")
+	currTags := strings.Join(current.Tags, ",")
+	if candTags != currTags {
+		return candTags > currTags
+	}
+	return candidate.ID > current.ID
 }
 
 func stamp(item domain.Task) int64 {
