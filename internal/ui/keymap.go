@@ -22,17 +22,18 @@ type uiKeyMap struct {
 	HalfUp   key.Binding
 
 	// Task actions
-	Detail     key.Binding
-	New        key.Binding
-	Edit       key.Binding
-	ToggleDone key.Binding
-	ShiftLeft  key.Binding
-	ShiftRight key.Binding
-	Star       key.Binding
-	Archive    key.Binding
-	Undo       key.Binding
-	Yank       key.Binding
-	YankID     key.Binding
+	Detail      key.Binding
+	New         key.Binding
+	Edit        key.Binding
+	ToggleDone  key.Binding
+	ShiftLeft   key.Binding
+	ShiftRight  key.Binding
+	Star        key.Binding
+	BacklogMove key.Binding
+	Archive     key.Binding
+	Undo        key.Binding
+	Yank        key.Binding
+	YankID      key.Binding
 
 	// Spaces & filter
 	SpaceSwitch key.Binding
@@ -40,6 +41,7 @@ type uiKeyMap struct {
 	Escape      key.Binding
 
 	// Views & app
+	BacklogView  key.Binding
 	ArchiveView  key.Binding
 	ToggleLayout key.Binding
 	SyncNow      key.Binding
@@ -111,6 +113,10 @@ func defaultKeyMap() uiKeyMap {
 			key.WithKeys("s"),
 			key.WithHelp("s", "toggle star"),
 		),
+		BacklogMove: key.NewBinding(
+			key.WithKeys("b"),
+			key.WithHelp("b", "defer to backlog"),
+		),
 		Archive: key.NewBinding(
 			key.WithKeys("d", "backspace", "delete"),
 			key.WithHelp("d  ⌫  del", "archive"),
@@ -141,6 +147,10 @@ func defaultKeyMap() uiKeyMap {
 			key.WithHelp("esc", "close overlay / clear filter"),
 		),
 
+		BacklogView: key.NewBinding(
+			key.WithKeys("B"),
+			key.WithHelp("B", "backlog view"),
+		),
 		ArchiveView: key.NewBinding(
 			key.WithKeys("A"),
 			key.WithHelp("A", "archive view"),
@@ -178,7 +188,7 @@ func (km uiKeyMap) helpColumns() (left, right []keyGroup) {
 			Title: "Task actions",
 			Bindings: []key.Binding{
 				km.Detail, km.New, km.Edit, km.ToggleDone,
-				km.ShiftLeft, km.Star, km.Archive, km.Undo, km.Yank,
+				km.ShiftLeft, km.Star, km.BacklogMove, km.Archive, km.Undo, km.Yank,
 			},
 		},
 	}
@@ -190,7 +200,7 @@ func (km uiKeyMap) helpColumns() (left, right []keyGroup) {
 		{
 			Title: "Views & app",
 			Bindings: []key.Binding{
-				km.ArchiveView, km.ToggleLayout, km.SyncNow,
+				km.BacklogView, km.ArchiveView, km.ToggleLayout, km.SyncNow,
 				km.Help, km.Quit, km.ForceQuit,
 			},
 		},

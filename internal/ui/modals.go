@@ -161,7 +161,7 @@ func renderConfirmDiscardModal(t uiTheme, isNew bool, termW int) string {
 func renderRestorePickerModal(t uiTheme, tk domain.Task, selected int, termW int) string {
 	w := min(44, max(34, termW-4))
 	innerW := w - 2
-	targets := domain.ActiveStatuses()
+	targets := domain.NonArchivedStatuses()
 
 	lines := []string{
 		t.renderTopBorder(w, t.textBold.Render("Restore #"+tk.ID+" to…"), "", true, false),

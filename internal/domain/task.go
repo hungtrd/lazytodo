@@ -18,6 +18,7 @@ const (
 	TaskStatusDoing
 	TaskStatusDone
 	TaskStatusArchived
+	TaskStatusBacklog
 )
 
 type Task struct {
@@ -25,17 +26,19 @@ type Task struct {
 	// one machine's counter, so sync may renumber it; UID identifies the task.
 	ID string `json:"id"`
 	// UID is globally unique and immutable across machines and syncs.
-	UID        string     `json:"uid"`
-	Content    string     `json:"content"`
-	Notes      string     `json:"notes,omitempty"`
-	Status     TaskStatus `json:"status"`
-	Space      string     `json:"space,omitempty"`
-	Tags       []string   `json:"tags,omitempty"`
-	IsStarred  bool       `json:"is_starred"`
-	StartedAt  int64      `json:"started_at,omitempty"`
-	CreatedAt  int64      `json:"created_at"`
-	UpdatedAt  int64      `json:"updated_at,omitempty"`
-	ArchivedAt int64      `json:"archived_at,omitempty"`
+	UID         string     `json:"uid"`
+	Content     string     `json:"content"`
+	Notes       string     `json:"notes,omitempty"`
+	Status      TaskStatus `json:"status"`
+	Space       string     `json:"space,omitempty"`
+	Tags        []string   `json:"tags,omitempty"`
+	IsStarred   bool       `json:"is_starred"`
+	DueAt       string     `json:"due_at,omitempty"`
+	StartedAt   int64      `json:"started_at,omitempty"`
+	CompletedAt int64      `json:"completed_at,omitempty"`
+	CreatedAt   int64      `json:"created_at"`
+	UpdatedAt   int64      `json:"updated_at,omitempty"`
+	ArchivedAt  int64      `json:"archived_at,omitempty"`
 }
 
 // NewUID returns a random 16-hex-character identifier for a freshly created task.
@@ -75,28 +78,38 @@ func EqualTasks(a, b Task) bool {
 		a.Space == b.Space &&
 		slices.Equal(a.Tags, b.Tags) &&
 		a.IsStarred == b.IsStarred &&
+		a.DueAt == b.DueAt &&
 		a.StartedAt == b.StartedAt &&
+		a.CompletedAt == b.CompletedAt &&
 		a.CreatedAt == b.CreatedAt &&
 		a.UpdatedAt == b.UpdatedAt &&
 		a.ArchivedAt == b.ArchivedAt
 }
 
-// ActiveStatuses lists the statuses shown by default in the TUI and unfiltered listings.
+// ActiveStatuses lists the board statuses shown by default in the TUI Kanban
+// board and unfiltered CLI listings. Backlog and archived tasks are excluded.
 func ActiveStatuses() []TaskStatus {
 	return []TaskStatus{TaskStatusTodo, TaskStatusDoing, TaskStatusDone}
 }
 
-// AllStatuses lists every status including archived.
+// NonArchivedStatuses lists every working status including backlog, excluding archived.
+func NonArchivedStatuses() []TaskStatus {
+	return []TaskStatus{TaskStatusBacklog, TaskStatusTodo, TaskStatusDoing, TaskStatusDone}
+}
+
+// AllStatuses lists every status in workflow order, including backlog and archived.
 func AllStatuses() []TaskStatus {
-	return []TaskStatus{TaskStatusTodo, TaskStatusDoing, TaskStatusDone, TaskStatusArchived}
+	return []TaskStatus{TaskStatusBacklog, TaskStatusTodo, TaskStatusDoing, TaskStatusDone, TaskStatusArchived}
 }
 
 func (s TaskStatus) Valid() bool {
-	return s >= TaskStatusTodo && s <= TaskStatusArchived
+	return s >= TaskStatusTodo && s <= TaskStatusBacklog
 }
 
 func (s TaskStatus) String() string {
 	switch s {
+	case TaskStatusBacklog:
+		return "backlog"
 	case TaskStatusTodo:
 		return "todo"
 	case TaskStatusDoing:
@@ -112,6 +125,8 @@ func (s TaskStatus) String() string {
 
 func ParseTaskStatus(value string) (TaskStatus, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "backlog":
+		return TaskStatusBacklog, nil
 	case "todo":
 		return TaskStatusTodo, nil
 	case "doing":
@@ -123,7 +138,7 @@ func ParseTaskStatus(value string) (TaskStatus, error) {
 	default:
 		return TaskStatusTodo, NewError(
 			ErrCodeInvalidInput,
-			fmt.Sprintf("invalid status %q (expected todo, doing, done, or archived)", value),
+			fmt.Sprintf("invalid status %q (expected backlog, todo, doing, done, or archived)", value),
 			"",
 		)
 	}

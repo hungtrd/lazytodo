@@ -12,6 +12,8 @@ var boardStatuses = domain.ActiveStatuses()
 
 func statusTitle(s domain.TaskStatus) string {
 	switch s {
+	case domain.TaskStatusBacklog:
+		return "Backlog"
 	case domain.TaskStatusTodo:
 		return "Todo"
 	case domain.TaskStatusDoing:

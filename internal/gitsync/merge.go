@@ -248,7 +248,9 @@ func mergeTaskFields(base, ours, theirs domain.Task) domain.Task {
 	out.Status = mergeOrdered(base.Status, ours.Status, theirs.Status, oursStamp, theirsStamp)
 	out.Space = mergeOrdered(base.Space, ours.Space, theirs.Space, oursStamp, theirsStamp)
 	out.IsStarred = mergeBool(base.IsStarred, ours.IsStarred, theirs.IsStarred, oursStamp, theirsStamp)
+	out.DueAt = mergeOrdered(base.DueAt, ours.DueAt, theirs.DueAt, oursStamp, theirsStamp)
 	out.StartedAt = mergeOrdered(base.StartedAt, ours.StartedAt, theirs.StartedAt, oursStamp, theirsStamp)
+	out.CompletedAt = mergeOrdered(base.CompletedAt, ours.CompletedAt, theirs.CompletedAt, oursStamp, theirsStamp)
 	out.ArchivedAt = mergeOrdered(base.ArchivedAt, ours.ArchivedAt, theirs.ArchivedAt, oursStamp, theirsStamp)
 	out.Tags = mergeTags(base.Tags, ours.Tags, theirs.Tags)
 	out.Notes = mergeNotes(base.Notes, ours.Notes, theirs.Notes, oursStamp, theirsStamp)
@@ -257,6 +259,13 @@ func mergeTaskFields(base, ours, theirs domain.Task) domain.Task {
 		out.ArchivedAt = 0
 	} else if out.ArchivedAt == 0 {
 		out.ArchivedAt = max(ours.ArchivedAt, theirs.ArchivedAt, ours.UpdatedAt, theirs.UpdatedAt)
+	}
+	if out.Status == domain.TaskStatusDone {
+		if out.CompletedAt == 0 {
+			out.CompletedAt = max(ours.CompletedAt, theirs.CompletedAt, ours.UpdatedAt, theirs.UpdatedAt)
+		}
+	} else if out.Status != domain.TaskStatusArchived {
+		out.CompletedAt = 0
 	}
 	out.CreatedAt = minNonZero(ours.CreatedAt, theirs.CreatedAt)
 	out.UpdatedAt = max(ours.UpdatedAt, theirs.UpdatedAt)
@@ -504,9 +513,12 @@ func taskWins(candidate, current domain.Task) bool {
 	if candidate.Notes != current.Notes {
 		return candidate.Notes > current.Notes
 	}
-	return candidate.Space > current.Space
+	if candidate.Space != current.Space {
+		return candidate.Space > current.Space
+	}
+	return candidate.DueAt > current.DueAt
 }
 
 func stamp(item domain.Task) int64 {
-	return max(item.CreatedAt, item.UpdatedAt, item.ArchivedAt)
+	return max(item.CreatedAt, item.UpdatedAt, item.ArchivedAt, item.CompletedAt)
 }

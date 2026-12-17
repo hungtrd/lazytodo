@@ -29,6 +29,7 @@ type CreateInput struct {
 	Space   string
 	Tags    []string
 	Starred bool
+	DueAt   string
 }
 
 type Patch struct {
@@ -44,6 +45,8 @@ type Patch struct {
 	AddTags         []string
 	RemoveTags      []string
 	Starred         *bool
+	DueAt           *string
+	ClearDue        bool
 }
 
 type SpaceCount struct {
@@ -168,6 +171,11 @@ func (e *Engine) Create(in CreateInput) (domain.Task, error) {
 	if err != nil {
 		return domain.Task{}, err
 	}
+	nowTime := e.now()
+	dueAt, err := domain.ParseDueAt(in.DueAt, nowTime)
+	if err != nil {
+		return domain.Task{}, err
+	}
 
 	e.workMu.Lock()
 	defer e.workMu.Unlock()
@@ -176,7 +184,7 @@ func (e *Engine) Create(in CreateInput) (domain.Task, error) {
 	if err != nil {
 		return domain.Task{}, err
 	}
-	now := e.now().Unix()
+	now := nowTime.Unix()
 	uid := domain.NewUID()
 	t := domain.Task{
 		ID:        strconv.FormatInt(data.NextID, 10),
@@ -187,6 +195,7 @@ func (e *Engine) Create(in CreateInput) (domain.Task, error) {
 		Space:     space,
 		Tags:      tags,
 		IsStarred: in.Starred,
+		DueAt:     dueAt,
 		CreatedAt: now,
 	}
 	if t.UID == "" {
@@ -194,6 +203,9 @@ func (e *Engine) Create(in CreateInput) (domain.Task, error) {
 	}
 	if in.Status == domain.TaskStatusDoing {
 		t.StartedAt = now
+	}
+	if in.Status == domain.TaskStatusDone {
+		t.CompletedAt = now
 	}
 	if in.Status == domain.TaskStatusArchived {
 		t.ArchivedAt = now
@@ -239,6 +251,16 @@ func (e *Engine) List(filter domain.TaskFilter) ([]domain.Task, error) {
 		}
 		filter.Tags = normalized
 	}
+	if filter.Now.IsZero() {
+		filter.Now = e.now()
+	}
+	if filter.DueBefore != "" {
+		normalizedDue, err := domain.ParseDueAt(filter.DueBefore, filter.Now)
+		if err != nil {
+			return nil, err
+		}
+		filter.DueBefore = normalizedDue
+	}
 
 	e.workMu.Lock()
 	defer e.workMu.Unlock()
@@ -270,6 +292,9 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 	if patch.Space != nil && patch.ClearSpace {
 		return domain.Task{}, domain.NewError(domain.ErrCodeInvalidInput, "--space and --clear-space cannot be used together", "")
 	}
+	if patch.DueAt != nil && patch.ClearDue {
+		return domain.Task{}, domain.NewError(domain.ErrCodeInvalidInput, "--due and --clear-due cannot be used together", "")
+	}
 	if patch.Notes != nil && strings.TrimSpace(patch.AppendNote) != "" {
 		return domain.Task{}, domain.NewError(domain.ErrCodeInvalidInput, "--notes and --append-note cannot be used together", "")
 	}
@@ -285,11 +310,14 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 		patch.ReplaceTags ||
 		len(patch.AddTags) > 0 ||
 		len(patch.RemoveTags) > 0 ||
-		patch.Starred != nil
+		patch.Starred != nil ||
+		patch.DueAt != nil ||
+		patch.ClearDue
 	if !hasChange {
 		return domain.Task{}, domain.NewError(domain.ErrCodeInvalidInput, "no changes specified", "")
 	}
 
+	nowTime := e.now()
 	var normalizedSpace string
 	if patch.Space != nil {
 		var err error
@@ -298,8 +326,15 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 			return domain.Task{}, err
 		}
 	}
-	var replaceTags, addTags, removeTags []string
+	var normalizedDue string
 	var err error
+	if patch.DueAt != nil {
+		normalizedDue, err = domain.ParseDueAt(*patch.DueAt, nowTime)
+		if err != nil {
+			return domain.Task{}, err
+		}
+	}
+	var replaceTags, addTags, removeTags []string
 	if patch.ReplaceTags {
 		replaceTags, err = domain.ParseTags(patch.Tags)
 		if err != nil {
@@ -334,7 +369,6 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 		return domain.Task{}, err
 	}
 
-	nowTime := e.now()
 	now := nowTime.Unix()
 	t := data.Tasks[status][idx].Clone()
 
@@ -387,6 +421,11 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 	if patch.Starred != nil {
 		t.IsStarred = *patch.Starred
 	}
+	if patch.ClearDue {
+		t.DueAt = ""
+	} else if patch.DueAt != nil {
+		t.DueAt = normalizedDue
+	}
 	t.UpdatedAt = now
 
 	if patch.Status != nil && *patch.Status != status {
@@ -394,6 +433,13 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 		t.Status = *patch.Status
 		if t.Status == domain.TaskStatusDoing && t.StartedAt == 0 {
 			t.StartedAt = now
+		}
+		if t.Status == domain.TaskStatusDone {
+			if t.CompletedAt == 0 {
+				t.CompletedAt = now
+			}
+		} else if t.Status != domain.TaskStatusArchived {
+			t.CompletedAt = 0
 		}
 		if t.Status == domain.TaskStatusArchived {
 			t.ArchivedAt = now
@@ -508,10 +554,10 @@ func (e *Engine) PurgeArchived() (int, error) {
 	return count, nil
 }
 
-// Spaces returns active task counts grouped by exact Space (with "" represented
-// as SpaceNone / unassigned if any unassigned tasks exist).
+// Spaces returns non-archived task counts (backlog, todo, doing, done) grouped
+// by exact Space.
 func (e *Engine) Spaces() ([]SpaceCount, error) {
-	items, err := e.List(domain.TaskFilter{})
+	items, err := e.listNonArchived("")
 	if err != nil {
 		return nil, err
 	}
@@ -527,9 +573,9 @@ func (e *Engine) Spaces() ([]SpaceCount, error) {
 	return out, nil
 }
 
-// Tags returns active task counts grouped by Tag, optionally narrowed by Space.
+// Tags returns non-archived task counts grouped by Tag, optionally narrowed by Space.
 func (e *Engine) Tags(spaceFilter string) ([]TagCount, error) {
-	items, err := e.List(domain.TaskFilter{Space: spaceFilter})
+	items, err := e.listNonArchived(spaceFilter)
 	if err != nil {
 		return nil, err
 	}
@@ -544,6 +590,31 @@ func (e *Engine) Tags(spaceFilter string) ([]TagCount, error) {
 		out = append(out, TagCount{Tag: tag, Count: count})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Tag < out[j].Tag })
+	return out, nil
+}
+
+func (e *Engine) listNonArchived(spaceFilter string) ([]domain.Task, error) {
+	if spaceFilter != "" {
+		normalized, err := domain.NormalizeSpaceFilter(spaceFilter)
+		if err != nil {
+			return nil, err
+		}
+		spaceFilter = normalized
+	}
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	data, err := e.taskRepo.Load()
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.Task
+	for _, st := range domain.NonArchivedStatuses() {
+		for _, item := range data.Tasks[st] {
+			if domain.MatchSpace(item.Space, spaceFilter) {
+				out = append(out, item.Clone())
+			}
+		}
+	}
 	return out, nil
 }
 

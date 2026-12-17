@@ -18,18 +18,20 @@ import (
 )
 
 type taskJSON struct {
-	ID         string   `json:"id"`
-	UID        string   `json:"uid"`
-	Content    string   `json:"content"`
-	Notes      string   `json:"notes,omitempty"`
-	Status     string   `json:"status"`
-	Space      string   `json:"space,omitempty"`
-	Tags       []string `json:"tags,omitempty"`
-	IsStarred  bool     `json:"is_starred"`
-	StartedAt  int64    `json:"started_at,omitempty"`
-	CreatedAt  int64    `json:"created_at"`
-	UpdatedAt  int64    `json:"updated_at,omitempty"`
-	ArchivedAt int64    `json:"archived_at,omitempty"`
+	ID          string   `json:"id"`
+	UID         string   `json:"uid"`
+	Content     string   `json:"content"`
+	Notes       string   `json:"notes,omitempty"`
+	Status      string   `json:"status"`
+	Space       string   `json:"space,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	IsStarred   bool     `json:"is_starred"`
+	DueAt       string   `json:"due_at,omitempty"`
+	StartedAt   int64    `json:"started_at,omitempty"`
+	CompletedAt int64    `json:"completed_at,omitempty"`
+	CreatedAt   int64    `json:"created_at"`
+	UpdatedAt   int64    `json:"updated_at,omitempty"`
+	ArchivedAt  int64    `json:"archived_at,omitempty"`
 }
 
 type errorEnvelope struct {
@@ -43,13 +45,14 @@ type errorBody struct {
 }
 
 type taskTableRow struct {
-	cells   [6]string
-	status  domain.TaskStatus
-	starred bool
+	cells      [7]string
+	status     domain.TaskStatus
+	starred    bool
+	dueUrgency domain.DueUrgency
 }
 
 const (
-	contentColumn      = 4
+	contentColumn      = 5
 	columnGap          = 2
 	contentEllipsis    = " ..."
 	fallbackTableWidth = 100
@@ -89,8 +92,9 @@ func writeTasks(w io.Writer, tasks []domain.Task, asJSON bool) error {
 }
 
 func writeTaskTable(w io.Writer, tasks []domain.Task, theme terminalstyle.Theme) error {
+	now := time.Now()
 	rows := make([]taskTableRow, 0, len(tasks)+1)
-	rows = append(rows, taskTableRow{cells: [6]string{"ID", "STATUS", "SPACE", "STAR", "CONTENT", "UPDATED"}})
+	rows = append(rows, taskTableRow{cells: [7]string{"ID", "STATUS", "SPACE", "STAR", "DUE", "CONTENT", "UPDATED"}})
 	for _, item := range tasks {
 		star := ""
 		if item.IsStarred {
@@ -99,6 +103,10 @@ func writeTaskTable(w io.Writer, tasks []domain.Task, theme terminalstyle.Theme)
 		space := item.Space
 		if space == "" {
 			space = "-"
+		}
+		due := item.DueAt
+		if due == "" {
+			due = "-"
 		}
 		updated := item.UpdatedAt
 		if updated == 0 {
@@ -116,13 +124,14 @@ func writeTaskTable(w io.Writer, tasks []domain.Task, theme terminalstyle.Theme)
 			contentCell = appendContentSuffix(contentCell, strings.Join(suffix, " "))
 		}
 		rows = append(rows, taskTableRow{
-			cells:   [6]string{item.ID, item.Status.String(), sanitizeTerminal(space), star, contentCell, formatTime(updated)},
-			status:  item.Status,
-			starred: item.IsStarred,
+			cells:      [7]string{item.ID, item.Status.String(), sanitizeTerminal(space), star, due, contentCell, formatTime(updated)},
+			status:     item.Status,
+			starred:    item.IsStarred,
+			dueUrgency: domain.ClassifyDue(item.DueAt, item.Status, now),
 		})
 	}
 
-	widths := [6]int{}
+	widths := [7]int{}
 	for _, row := range rows {
 		for column, cell := range row.cells {
 			if column == contentColumn {
@@ -148,6 +157,10 @@ func writeTaskTable(w io.Writer, tasks []domain.Task, theme terminalstyle.Theme)
 				case 3:
 					if row.starred {
 						rendered = theme.Star().Render(cell)
+					}
+				case 4:
+					if row.dueUrgency != domain.DueNone {
+						rendered = theme.Due(row.dueUrgency).Render(cell)
 					}
 				}
 			}
@@ -180,7 +193,7 @@ func sanitizeTerminal(s string) string {
 	return ansi.Strip(s)
 }
 
-func contentBudget(w io.Writer, widths [6]int) int {
+func contentBudget(w io.Writer, widths [7]int) int {
 	total := fallbackTableWidth
 	if file, ok := w.(*os.File); ok {
 		if width, _, err := term.GetSize(file.Fd()); err == nil && width > 0 {
@@ -247,6 +260,14 @@ func writeTaskDetail(w io.Writer, item domain.Task, asJSON bool) error {
 	fmt.Fprintf(w, "Space:   %s\n", sanitizeTerminal(space))
 	fmt.Fprintf(w, "Tags:    %s\n", sanitizeTerminal(tags))
 	fmt.Fprintf(w, "Starred: %s\n", starred)
+	if item.DueAt != "" {
+		urgency := domain.ClassifyDue(item.DueAt, item.Status, time.Now())
+		dueText := item.DueAt
+		if urgency == domain.DueOverdue {
+			dueText += " (overdue)"
+		}
+		fmt.Fprintf(w, "Due:     %s\n", theme.Due(urgency).Render(dueText))
+	}
 	fmt.Fprintf(w, "Content: %s\n", indentContinuation(sanitizeTerminal(item.Content), "         "))
 	if strings.TrimSpace(item.Notes) != "" {
 		fmt.Fprintf(w, "Notes:   %s\n", indentContinuation(sanitizeTerminal(item.Notes), "         "))
@@ -254,6 +275,9 @@ func writeTaskDetail(w io.Writer, item domain.Task, asJSON bool) error {
 	fmt.Fprintf(w, "Created: %s\n", formatTime(item.CreatedAt))
 	if item.StartedAt != 0 {
 		fmt.Fprintf(w, "Started: %s\n", formatTime(item.StartedAt))
+	}
+	if item.CompletedAt != 0 {
+		fmt.Fprintf(w, "Completed: %s\n", formatTime(item.CompletedAt))
 	}
 	fmt.Fprintf(w, "Updated: %s\n", formatTime(item.UpdatedAt))
 	if item.ArchivedAt != 0 {
@@ -307,18 +331,20 @@ func writeJSON(w io.Writer, value any) error {
 
 func toTaskJSON(item domain.Task) taskJSON {
 	return taskJSON{
-		ID:         item.ID,
-		UID:        item.UID,
-		Content:    item.Content,
-		Notes:      item.Notes,
-		Status:     item.Status.String(),
-		Space:      item.Space,
-		Tags:       item.Tags,
-		IsStarred:  item.IsStarred,
-		StartedAt:  item.StartedAt,
-		CreatedAt:  item.CreatedAt,
-		UpdatedAt:  item.UpdatedAt,
-		ArchivedAt: item.ArchivedAt,
+		ID:          item.ID,
+		UID:         item.UID,
+		Content:     item.Content,
+		Notes:       item.Notes,
+		Status:      item.Status.String(),
+		Space:       item.Space,
+		Tags:        item.Tags,
+		IsStarred:   item.IsStarred,
+		DueAt:       item.DueAt,
+		StartedAt:   item.StartedAt,
+		CompletedAt: item.CompletedAt,
+		CreatedAt:   item.CreatedAt,
+		UpdatedAt:   item.UpdatedAt,
+		ArchivedAt:  item.ArchivedAt,
 	}
 }
 

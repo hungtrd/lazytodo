@@ -21,6 +21,7 @@ func TestWriteTaskTable_ShowsSpaceTagsNoteAndSanitizesANSI(t *testing.T) {
 		Space:     "work/iam",
 		Tags:      []string{"bug", "urgent"},
 		IsStarred: true,
+		DueAt:     "2026-12-25 14:30",
 		CreatedAt: 1700000000,
 	}}
 	if err := writeTaskTable(&buf, tasks, terminalstyle.New(&buf)); err != nil {
@@ -30,7 +31,7 @@ func TestWriteTaskTable_ShowsSpaceTagsNoteAndSanitizesANSI(t *testing.T) {
 	if strings.Contains(out, "\x1b[31m") {
 		t.Fatalf("ANSI escape sequence leaked into table output: %q", out)
 	}
-	for _, want := range []string{"SPACE", "work/iam", "Fix login", "#bug", "[note]"} {
+	for _, want := range []string{"SPACE", "DUE", "work/iam", "2026-12-25 14:30", "Fix login", "#bug", "[note]"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in table output:\n%s", want, out)
 		}
@@ -43,23 +44,25 @@ func TestWriteTaskTable_ShowsSpaceTagsNoteAndSanitizesANSI(t *testing.T) {
 func TestWriteTaskDetail_ShowsAllFields(t *testing.T) {
 	var buf bytes.Buffer
 	item := domain.Task{
-		ID:        "3",
-		UID:       "1122334455667788",
-		Content:   "Ship v2",
-		Notes:     "Line 1\nLine 2",
-		Status:    domain.TaskStatusDoing,
-		Space:     "personal/lazytodo",
-		Tags:      []string{"release"},
-		IsStarred: true,
-		StartedAt: 1700000100,
-		CreatedAt: 1700000000,
-		UpdatedAt: 1700000200,
+		ID:          "3",
+		UID:         "1122334455667788",
+		Content:     "Ship v2",
+		Notes:       "Line 1\nLine 2",
+		Status:      domain.TaskStatusDoing,
+		Space:       "personal/lazytodo",
+		Tags:        []string{"release"},
+		IsStarred:   true,
+		DueAt:       "2026-12-25 14:30",
+		StartedAt:   1700000100,
+		CompletedAt: 1700000150,
+		CreatedAt:   1700000000,
+		UpdatedAt:   1700000200,
 	}
 	if err := writeTaskDetail(&buf, item, false); err != nil {
 		t.Fatalf("writeTaskDetail: %v", err)
 	}
 	out := buf.String()
-	for _, want := range []string{"UID:     1122334455667788", "Space:   personal/lazytodo", "Tags:    #release", "Notes:   Line 1\n         Line 2", "Started:"} {
+	for _, want := range []string{"UID:     1122334455667788", "Space:   personal/lazytodo", "Tags:    #release", "Due:     2026-12-25 14:30", "Notes:   Line 1\n         Line 2", "Started:", "Completed:"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in detail output:\n%s", want, out)
 		}

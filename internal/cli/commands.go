@@ -28,7 +28,7 @@ func (a *cliApp) resolveSpace(flagValue string, flagChanged, here bool) (string,
 }
 
 func (a *cliApp) newCreateCommand() *cobra.Command {
-	var statusValue, spaceValue, notesValue string
+	var statusValue, spaceValue, notesValue, dueValue string
 	var tags []string
 	var starred, here bool
 	cmd := &cobra.Command{
@@ -56,6 +56,7 @@ func (a *cliApp) newCreateCommand() *cobra.Command {
 				Space:   space,
 				Tags:    tags,
 				Starred: starred,
+				DueAt:   dueValue,
 			})
 			if err != nil {
 				return err
@@ -63,19 +64,20 @@ func (a *cliApp) newCreateCommand() *cobra.Command {
 			return writeTask(cmd.OutOrStdout(), created, a.jsonOutput)
 		},
 	}
-	cmd.Flags().StringVarP(&statusValue, "status", "s", "todo", "task status: todo, doing, done, or archived")
+	cmd.Flags().StringVarP(&statusValue, "status", "s", "todo", "task status: backlog, todo, doing, done, or archived")
 	cmd.Flags().StringVar(&spaceValue, "space", "", "assign task to a space (e.g. home, work/iam)")
 	cmd.Flags().BoolVar(&here, "here", false, "assign task to the space bound to the current directory")
 	cmd.Flags().StringSliceVarP(&tags, "tag", "t", nil, "attach tags (repeatable or comma-separated)")
+	cmd.Flags().StringVar(&dueValue, "due", "", "optional due date or date+time (e.g. 2026-12-25, \"2026-12-25 14:30\", today, +3d)")
 	cmd.Flags().StringVar(&notesValue, "notes", "", "optional multi-line notes")
 	cmd.Flags().BoolVar(&starred, "star", false, "mark the task as starred")
 	return cmd
 }
 
 func (a *cliApp) newEditCommand() *cobra.Command {
-	var content, statusValue, spaceValue, notesValue, appendNote string
+	var content, statusValue, spaceValue, notesValue, appendNote, dueValue string
 	var tags, addTags, removeTags []string
-	var clearSpace, here, appendTimestamp, starred, unstarred bool
+	var clearSpace, clearDue, here, appendTimestamp, starred, unstarred bool
 	cmd := &cobra.Command{
 		Use:   "edit <id|uid>",
 		Short: "Edit a task; opens an interactive form when no field flags are given",
@@ -94,6 +96,9 @@ func (a *cliApp) newEditCommand() *cobra.Command {
 			if flags.Changed("space") && here {
 				return domain.NewError(domain.ErrCodeInvalidInput, "--space and --here cannot be used together", "")
 			}
+			if flags.Changed("due") && clearDue {
+				return domain.NewError(domain.ErrCodeInvalidInput, "--due and --clear-due cannot be used together", "")
+			}
 
 			eng, err := a.engine()
 			if err != nil {
@@ -108,6 +113,8 @@ func (a *cliApp) newEditCommand() *cobra.Command {
 				flags.Changed("tag") ||
 				flags.Changed("add-tag") ||
 				flags.Changed("remove-tag") ||
+				flags.Changed("due") ||
+				clearDue ||
 				flags.Changed("notes") ||
 				flags.Changed("append-note") ||
 				starred ||
@@ -119,6 +126,7 @@ func (a *cliApp) newEditCommand() *cobra.Command {
 
 			patch := app.Patch{
 				ClearSpace:      clearSpace,
+				ClearDue:        clearDue,
 				AppendNote:      appendNote,
 				AppendTimestamp: appendTimestamp,
 				AddTags:         addTags,
@@ -146,6 +154,9 @@ func (a *cliApp) newEditCommand() *cobra.Command {
 				}
 				patch.Space = &bound
 			}
+			if flags.Changed("due") {
+				patch.DueAt = &dueValue
+			}
 			if flags.Changed("tag") {
 				patch.ReplaceTags = true
 				patch.Tags = tags
@@ -163,13 +174,15 @@ func (a *cliApp) newEditCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&content, "content", "", "replace task content")
-	cmd.Flags().StringVarP(&statusValue, "status", "s", "", "set task status: todo, doing, done, or archived")
+	cmd.Flags().StringVarP(&statusValue, "status", "s", "", "set task status: backlog, todo, doing, done, or archived")
 	cmd.Flags().StringVar(&spaceValue, "space", "", "set task space")
 	cmd.Flags().BoolVar(&here, "here", false, "set task space to the current directory binding")
 	cmd.Flags().BoolVar(&clearSpace, "clear-space", false, "remove task from its space (move to inbox)")
 	cmd.Flags().StringSliceVarP(&tags, "tag", "t", nil, "replace all tags (repeatable or comma-separated)")
 	cmd.Flags().StringSliceVar(&addTags, "add-tag", nil, "add tags without removing existing ones")
 	cmd.Flags().StringSliceVar(&removeTags, "remove-tag", nil, "remove specific tags")
+	cmd.Flags().StringVar(&dueValue, "due", "", "set due date or date+time (e.g. 2026-12-25, \"2026-12-25 14:30\", today, +3d)")
+	cmd.Flags().BoolVar(&clearDue, "clear-due", false, "remove due date/time from the task")
 	cmd.Flags().StringVar(&notesValue, "notes", "", "replace task notes")
 	cmd.Flags().StringVar(&appendNote, "append-note", "", "append a note paragraph to existing notes")
 	cmd.Flags().BoolVar(&appendTimestamp, "timestamp", false, "prefix appended note with current timestamp")
@@ -274,7 +287,7 @@ func (a *cliApp) newRestoreCommand() *cobra.Command {
 			return writeTask(cmd.OutOrStdout(), restored, a.jsonOutput)
 		},
 	}
-	cmd.Flags().StringVarP(&statusValue, "status", "s", "todo", "status to restore into: todo, doing, or done")
+	cmd.Flags().StringVarP(&statusValue, "status", "s", "todo", "status to restore into: backlog, todo, doing, or done")
 	return cmd
 }
 
@@ -364,9 +377,9 @@ func confirm(cmd *cobra.Command, prompt string) bool {
 }
 
 func (a *cliApp) newListCommand() *cobra.Command {
-	var statusValue, spaceValue string
+	var statusValue, spaceValue, dueBefore string
 	var tags []string
-	var includeArchived, starredOnly, here bool
+	var includeArchived, starredOnly, overdueOnly, here bool
 	cmd := &cobra.Command{
 		Use:     "list",
 		Short:   "List tasks",
@@ -391,6 +404,8 @@ func (a *cliApp) newListCommand() *cobra.Command {
 				Space:           space,
 				Tags:            tags,
 				StarredOnly:     starredOnly,
+				OverdueOnly:     overdueOnly,
+				DueBefore:       dueBefore,
 			})
 			if err != nil {
 				return err
@@ -399,11 +414,13 @@ func (a *cliApp) newListCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&statusValue, "status", "s", "", "filter by task status")
-	cmd.Flags().BoolVar(&includeArchived, "all", false, "include archived tasks")
+	cmd.Flags().BoolVar(&includeArchived, "all", false, "include backlog and archived tasks")
 	cmd.Flags().StringVar(&spaceValue, "space", "", "filter by space prefix (or 'none' for unassigned)")
 	cmd.Flags().BoolVar(&here, "here", false, "filter by the space bound to the current directory")
 	cmd.Flags().StringSliceVarP(&tags, "tag", "t", nil, "filter by tags (AND logic)")
 	cmd.Flags().BoolVar(&starredOnly, "star", false, "show only starred tasks")
+	cmd.Flags().BoolVar(&overdueOnly, "overdue", false, "show only overdue tasks")
+	cmd.Flags().StringVar(&dueBefore, "due-before", "", "show tasks due on or before date/time (e.g. today, +3d, 2026-12-25)")
 	return cmd
 }
 
@@ -429,9 +446,9 @@ func (a *cliApp) newShowCommand() *cobra.Command {
 }
 
 func (a *cliApp) newSearchCommand() *cobra.Command {
-	var statusValue, spaceValue string
+	var statusValue, spaceValue, dueBefore string
 	var tags []string
-	var includeArchived, starredOnly, here bool
+	var includeArchived, starredOnly, overdueOnly, here bool
 	cmd := &cobra.Command{
 		Use:   "search <query>",
 		Short: "Search task content and notes",
@@ -459,6 +476,8 @@ func (a *cliApp) newSearchCommand() *cobra.Command {
 				Space:           space,
 				Tags:            tags,
 				StarredOnly:     starredOnly,
+				OverdueOnly:     overdueOnly,
+				DueBefore:       dueBefore,
 				Query:           query,
 			})
 			if err != nil {
@@ -468,11 +487,13 @@ func (a *cliApp) newSearchCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVarP(&statusValue, "status", "s", "", "filter by task status")
-	cmd.Flags().BoolVar(&includeArchived, "all", false, "include archived tasks")
+	cmd.Flags().BoolVar(&includeArchived, "all", false, "include backlog and archived tasks")
 	cmd.Flags().StringVar(&spaceValue, "space", "", "filter by space prefix (or 'none' for unassigned)")
 	cmd.Flags().BoolVar(&here, "here", false, "filter by the space bound to the current directory")
 	cmd.Flags().StringSliceVarP(&tags, "tag", "t", nil, "filter by tags (AND logic)")
 	cmd.Flags().BoolVar(&starredOnly, "star", false, "show only starred tasks")
+	cmd.Flags().BoolVar(&overdueOnly, "overdue", false, "show only overdue tasks")
+	cmd.Flags().StringVar(&dueBefore, "due-before", "", "show tasks due on or before date/time (e.g. today, +3d, 2026-12-25)")
 	return cmd
 }
 

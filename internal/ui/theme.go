@@ -150,6 +150,8 @@ func newUITheme(renderer *lipgloss.Renderer, selBg lipgloss.TerminalColor) uiThe
 func (t uiTheme) statusStyle(st domain.TaskStatus, bold bool) lipgloss.Style {
 	var base lipgloss.Style
 	switch st {
+	case domain.TaskStatusBacklog:
+		base = t.textMuted
 	case domain.TaskStatusDoing:
 		base = t.statusDoing
 	case domain.TaskStatusDone:
@@ -161,6 +163,17 @@ func (t uiTheme) statusStyle(st domain.TaskStatus, bold bool) lipgloss.Style {
 		return base.Bold(true)
 	}
 	return base
+}
+
+func (t uiTheme) dueStyle(u domain.DueUrgency) lipgloss.Style {
+	switch u {
+	case domain.DueOverdue:
+		return t.errStyle
+	case domain.DueSoon:
+		return t.syncBusy
+	default:
+		return t.textMuted
+	}
 }
 
 // withSel applies the row selection style to an individual segment (Spec 1 & 3:

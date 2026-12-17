@@ -7,10 +7,11 @@ metadata: {"openclaw":{"requires":{"bins":["lazytodo"]},"os":["darwin","linux"],
 
 # lazytodo
 
-`lazytodo` is a command line task manager. Tasks move through `todo`, `doing`,
-and `done`; deleted tasks go to `archived` rather than disappearing. Tasks can
-belong to an optional **Space** (e.g. `home`, `personal`, `work/iam`), carry
-zero or more **Tags** (e.g. `bug`, `urgent`), and store multi-line **Notes**.
+`lazytodo` is a command line task manager. Active tasks move through `todo`,
+`doing`, and `done`; tasks saved for later live in `backlog`; deleted tasks go
+to `archived` rather than disappearing. Tasks can belong to an optional
+**Space** (e.g. `home`, `personal`, `work/iam`), carry zero or more **Tags**
+(e.g. `bug`, `urgent`), and store multi-line **Notes**.
 
 ## Safety rules
 
@@ -23,8 +24,8 @@ zero or more **Tags** (e.g. `bug`, `urgent`), and store multi-line **Notes**.
 - **Never read, print, echo, or copy `LAZYTODO_GIT_TOKEN`**, and do not inspect
   environment variables looking for it.
 - `delete` is safe: it archives, and `restore` brings the task back.
-- Archived tasks are hidden from `list` unless `--status archived` or `--all` is
-  passed.
+- `backlog` and `archived` tasks are hidden from `list` unless `-s backlog`,
+  `-s archived`, or `--all` is passed.
 
 ## Using the CLI
 
@@ -47,13 +48,13 @@ IDs across machines.
 
 | Command | What it does |
 | --- | --- |
-| `lazytodo create <content> [--space <space> \| --here] [-t <tag,...>] [--notes <text>] [-s todo\|doing\|done] [--star] --json` | Create a task. Aliases: `add`, `new`. `content` is stored verbatim. |
-| `lazytodo list [-s <status>] [--all] [--space <space> \| --here] [-t <tag,...>] [--star] --json` | List tasks. `--space work` matches `work` and `work/*`; `--space none` matches unassigned tasks. Alias: `ls`. |
-| `lazytodo show <id\|uid> --json` | Inspect one task in full, including `uid` and multi-line `notes`. Alias: `detail`. |
-| `lazytodo search <query> [--space <space> \| --here] [-t <tag,...>] [-s <status>] [--star] [--all] --json` | Case-insensitive match across `content` and `notes`. |
-| `lazytodo edit <id\|uid> [--content <text>] [-s <status>] [--space <space> \| --here \| --clear-space] [--add-tag <t,...>] [--remove-tag <t,...>] [-t <t,...>] [--notes <text> \| --append-note <text> [--timestamp]] [--star \| --unstar] --json` | Update fields. Prefer `--add-tag`/`--remove-tag` and `--append-note` to avoid overwriting existing metadata. |
+| `lazytodo create <content> [--space <space> \| --here] [-t <tag,...>] [--due <expr>] [--notes <text>] [-s backlog\|todo\|doing\|done] [--star] --json` | Create a task. Aliases: `add`, `new`. `content` is stored verbatim. `--due` accepts `YYYY-MM-DD`, `YYYY-MM-DD HH:MM`, `today`, `tomorrow`, weekday, `+3d`, `+2h`. |
+| `lazytodo list [-s <status>] [--all] [--space <space> \| --here] [-t <tag,...>] [--star] [--overdue] [--due-before <expr>] --json` | List active tasks (`todo`/`doing`/`done`); pass `-s backlog`, `-s archived`, or `--all` for others. `--space work` matches `work` and `work/*`; `--space none` matches unassigned tasks. Alias: `ls`. |
+| `lazytodo show <id\|uid> --json` | Inspect one task in full, including `uid`, `due_at`, `completed_at`, and multi-line `notes`. Alias: `detail`. |
+| `lazytodo search <query> [--space <space> \| --here] [-t <tag,...>] [-s <status>] [--star] [--overdue] [--due-before <expr>] [--all] --json` | Case-insensitive match across `content` and `notes`. |
+| `lazytodo edit <id\|uid> [--content <text>] [-s <status>] [--space <space> \| --here \| --clear-space] [--due <expr> \| --clear-due] [--add-tag <t,...>] [--remove-tag <t,...>] [-t <t,...>] [--notes <text> \| --append-note <text> [--timestamp]] [--star \| --unstar] --json` | Update fields. Prefer `--add-tag`/`--remove-tag` and `--append-note` to avoid overwriting existing metadata. |
 | `lazytodo delete <id\|uid> --yes --json` | Archive a task. Aliases: `del`, `rm`. |
-| `lazytodo restore <id\|uid> [-s todo\|doing\|done] --json` | Restore an archived task (defaults to `todo`). |
+| `lazytodo restore <id\|uid> [-s backlog\|todo\|doing\|done] --json` | Restore an archived task (defaults to `todo`). |
 | `lazytodo spaces --json` | List active spaces and task counts. |
 | `lazytodo tags [--space <space> \| --here] --json` | List active tags and task counts. |
 | `lazytodo bindings --json` | Read-only list of directory-to-space bindings. |
@@ -88,15 +89,22 @@ return an array:
   "space": "work/iam",
   "tags": ["bug", "urgent"],
   "is_starred": true,
+  "due_at": "2026-12-20 14:30",
   "started_at": 1786524500,
+  "completed_at": 1786529000,
   "created_at": 1786524466,
   "updated_at": 1786524520
 }
 ```
 
 - `uid` is permanent; always use it for follow-up mutations.
-- `notes`, `space`, `tags`, `started_at`, `updated_at`, and `archived_at` are
-  omitted when unset.
+- `due_at` is a canonical local string: `"YYYY-MM-DD"` (date-only, expires at
+  23:59:59) or `"YYYY-MM-DD HH:MM"` (no seconds).
+- `completed_at` is set automatically (Unix seconds) when a task moves into
+  `done`, preserved when archived, and cleared when moved back to `backlog`,
+  `todo`, or `doing`.
+- `notes`, `space`, `tags`, `due_at`, `started_at`, `completed_at`,
+  `updated_at`, and `archived_at` are omitted when unset.
 - `delete` returns `{"archived_id": "3", "archived_uid": "22bf01a328953832"}`.
 
 ## Worked examples

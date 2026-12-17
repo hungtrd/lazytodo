@@ -22,6 +22,7 @@ type baseView int
 
 const (
 	viewBoard baseView = iota
+	viewBacklog
 	viewArchive
 )
 
@@ -76,15 +77,18 @@ type Model struct {
 	keys  uiKeyMap
 
 	// Data snapshots (always refreshed from Engine — never mutated blindly).
-	allTasks      map[domain.TaskStatus][]domain.Task
-	filtered      map[domain.TaskStatus][]domain.Task
-	archivedTasks []domain.Task
+	allTasks        map[domain.TaskStatus][]domain.Task
+	filtered        map[domain.TaskStatus][]domain.Task
+	filteredBacklog []domain.Task
+	archivedTasks   []domain.Task
 
 	// Navigation & viewport state (cursor tracked by UID so reloads/moves stay exact).
 	view            baseView
 	focused         domain.TaskStatus
 	selectedUID     map[domain.TaskStatus]string
 	scrollOffset    map[domain.TaskStatus]int
+	backlogSelUID   string
+	backlogScroll   int
 	archiveSelUID   string
 	archiveScroll   int
 	vertical        bool
@@ -203,6 +207,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.filterEditing {
 			return m.updateFilterInput(msg)
 		}
+		if m.view == viewBacklog {
+			return m.updateBacklogView(msg)
+		}
 		if m.view == viewArchive {
 			return m.updateArchiveView(msg)
 		}
@@ -262,10 +269,13 @@ func (m Model) updateOverlay(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.detail.task = fresh
 			}
 		case "H", "[":
-			if m.detail.task.Status != domain.TaskStatusArchived {
+			if m.detail.task.Status != domain.TaskStatusArchived && m.detail.task.Status != domain.TaskStatusBacklog {
 				return m.moveTaskFromDetail(prevBoardStatus(m.detail.task.Status))
 			}
 		case "L", "]":
+			if m.detail.task.Status == domain.TaskStatusBacklog {
+				return m.moveTaskFromDetail(domain.TaskStatusTodo)
+			}
 			if m.detail.task.Status != domain.TaskStatusArchived {
 				return m.moveTaskFromDetail(nextBoardStatus(m.detail.task.Status))
 			}
@@ -310,7 +320,7 @@ func (m Model) updateOverlay(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case overlayRestorePicker:
-		targets := domain.ActiveStatuses()
+		targets := domain.NonArchivedStatuses()
 		switch msg.String() {
 		case "esc":
 			m.overlay = overlayNone
@@ -352,8 +362,12 @@ func (m Model) commitEditForm() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.overlay = overlayNone
-		m.focused = created.Status
-		m.selectedUID[created.Status] = created.UID
+		if created.Status == domain.TaskStatusBacklog {
+			m.backlogSelUID = created.UID
+		} else if created.Status != domain.TaskStatusArchived {
+			m.focused = created.Status
+			m.selectedUID[created.Status] = created.UID
+		}
 		m.reloadFromStore(false)
 		return m, m.setToast(toastInfo, fmt.Sprintf("Created #%s %q", created.ID, truncateCell(firstLineClean(created.Content), 32)))
 	}
@@ -375,7 +389,9 @@ func (m Model) commitEditForm() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.overlay = overlayNone
-	if updated.Status != domain.TaskStatusArchived {
+	if updated.Status == domain.TaskStatusBacklog {
+		m.backlogSelUID = updated.UID
+	} else if updated.Status != domain.TaskStatusArchived {
 		m.focused = updated.Status
 		m.selectedUID[updated.Status] = updated.UID
 	}
@@ -400,10 +416,18 @@ func (m Model) updateFilterInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.recomputeFiltered()
 		return m, nil
 	case "ctrl+n":
-		m.moveCursor(1)
+		if m.view == viewBacklog {
+			m.moveBacklogCursor(1)
+		} else {
+			m.moveCursor(1)
+		}
 		return m, nil
 	case "ctrl+p":
-		m.moveCursor(-1)
+		if m.view == viewBacklog {
+			m.moveBacklogCursor(-1)
+		} else {
+			m.moveCursor(-1)
+		}
 		return m, nil
 	}
 	var cmd tea.Cmd
@@ -456,7 +480,7 @@ func (m Model) updateBoardView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Right):
 		m.focused = nextBoardStatus(m.focused)
 	case key.Matches(msg, m.keys.SpaceSwitch):
-		m.switcher = newSwitcherModel(m.allActiveFlat(), m.spaceFilter, m.hereSpace)
+		m.switcher = newSwitcherModel(m.allNonArchivedFlat(), m.spaceFilter, m.hereSpace)
 		m.overlay = overlaySwitcher
 		return m, textinput.Blink
 	case key.Matches(msg, m.keys.Filter):
@@ -465,6 +489,10 @@ func (m Model) updateBoardView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterInput.CursorEnd()
 		m.filterInput.Focus()
 		return m, textinput.Blink
+	case key.Matches(msg, m.keys.BacklogView):
+		m.view = viewBacklog
+		m.reloadFromStore(false)
+		return m, nil
 	case key.Matches(msg, m.keys.ArchiveView):
 		m.view = viewArchive
 		m.reloadFromStore(false)
@@ -519,6 +547,10 @@ func (m Model) updateBoardView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if tk, ok := m.selectedTask(); ok {
 			return m.moveTaskTo(tk, nextBoardStatus(tk.Status))
 		}
+	case key.Matches(msg, m.keys.BacklogMove):
+		if tk, ok := m.selectedTask(); ok {
+			return m.deferToBacklog(tk)
+		}
 	case key.Matches(msg, m.keys.Archive):
 		if tk, ok := m.selectedTask(); ok {
 			return m.archiveTask(tk)
@@ -529,6 +561,110 @@ func (m Model) updateBoardView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case key.Matches(msg, m.keys.YankID):
 		if tk, ok := m.selectedTask(); ok {
+			return m, m.yankTask(tk, true)
+		}
+	}
+	return m, nil
+}
+
+func (m Model) updateBacklogView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "B":
+		m.view = viewBoard
+		return m, nil
+	case "esc":
+		if m.toast.kind == toastError {
+			m.toast = toastState{}
+			return m, nil
+		}
+		if strings.TrimSpace(m.filterRaw) != "" {
+			m.filterRaw = ""
+			m.filterInput.SetValue("")
+			m.recomputeFiltered()
+			m.resetScrolls()
+			return m, nil
+		}
+		m.view = viewBoard
+		return m, nil
+	case "A":
+		m.view = viewArchive
+		m.reloadFromStore(false)
+		return m, nil
+	case "?":
+		m.overlay = overlayHelp
+		m.helpScroll = 0
+		return m, nil
+	case "j", "down":
+		m.moveBacklogCursor(1)
+	case "k", "up":
+		m.moveBacklogCursor(-1)
+	case "g":
+		if len(m.filteredBacklog) > 0 {
+			m.backlogSelUID = m.filteredBacklog[0].UID
+			m.backlogScroll = 0
+		}
+	case "G":
+		if len(m.filteredBacklog) > 0 {
+			m.backlogSelUID = m.filteredBacklog[len(m.filteredBacklog)-1].UID
+		}
+	case "ctrl+d":
+		m.moveBacklogCursor(max(1, m.mainHeight()/2))
+	case "ctrl+u":
+		m.moveBacklogCursor(-max(1, m.mainHeight()/2))
+	case "p":
+		m.switcher = newSwitcherModel(m.allNonArchivedFlat(), m.spaceFilter, m.hereSpace)
+		m.overlay = overlaySwitcher
+		return m, textinput.Blink
+	case "/":
+		m.filterEditing = true
+		m.filterInput.SetValue(m.filterRaw)
+		m.filterInput.CursorEnd()
+		m.filterInput.Focus()
+		return m, textinput.Blink
+	case "S", "ctrl+r":
+		return m, m.triggerManualSync()
+	case "n":
+		prefillSpace := ""
+		if m.spaceFilter != "" && m.spaceFilter != domain.SpaceNone {
+			prefillSpace = m.spaceFilter
+		}
+		m.openEditOverlay(domain.Task{Status: domain.TaskStatusBacklog, Space: prefillSpace}, true)
+		return m, textinput.Blink
+	case "u":
+		return m.performUndo()
+	case "enter", "o":
+		if tk, ok := m.selectedBacklogTask(); ok {
+			m.detail = detailModel{task: tk}
+			m.overlay = overlayDetail
+		}
+	case "e":
+		if tk, ok := m.selectedBacklogTask(); ok {
+			m.openEditOverlay(tk, false)
+			return m, textinput.Blink
+		}
+	case "s":
+		if tk, ok := m.selectedBacklogTask(); ok {
+			if err := m.svc.ToggleStar(tk.UID); err != nil {
+				return m, m.setToast(toastError, err.Error())
+			}
+			m.reloadFromStore(false)
+		}
+	case "t", "L", "]":
+		if tk, ok := m.selectedBacklogTask(); ok {
+			return m.promoteFromBacklog(tk)
+		}
+	case "d", "backspace", "delete":
+		if tk, ok := m.selectedBacklogTask(); ok {
+			return m.archiveTask(tk)
+		}
+	case "y":
+		if tk, ok := m.selectedBacklogTask(); ok {
+			return m, m.yankTask(tk, false)
+		}
+	case "Y":
+		if tk, ok := m.selectedBacklogTask(); ok {
 			return m, m.yankTask(tk, true)
 		}
 	}
@@ -607,6 +743,33 @@ func (m Model) moveTaskTo(tk domain.Task, target domain.TaskStatus) (tea.Model, 
 	return m, nil
 }
 
+func (m Model) deferToBacklog(tk domain.Task) (tea.Model, tea.Cmd) {
+	prev := tk.Status
+	nextSel := m.neighborUID(prev, tk.UID)
+	if err := m.svc.Move(tk.UID, domain.TaskStatusBacklog); err != nil {
+		return m, m.setToast(toastError, err.Error())
+	}
+	m.undoStack = append(m.undoStack, undoEntry{kind: undoMove, uid: tk.UID, taskID: tk.ID, prevStatus: prev})
+	m.selectedUID[prev] = nextSel
+	m.backlogSelUID = tk.UID
+	m.reloadFromStore(false)
+	msg := fmt.Sprintf("Moved #%s to Backlog — press u to undo", tk.ID)
+	return m, m.setToast(toastInfo, msg)
+}
+
+func (m Model) promoteFromBacklog(tk domain.Task) (tea.Model, tea.Cmd) {
+	nextSel := m.neighborBacklogUID(tk.UID)
+	if err := m.svc.Move(tk.UID, domain.TaskStatusTodo); err != nil {
+		return m, m.setToast(toastError, err.Error())
+	}
+	m.undoStack = append(m.undoStack, undoEntry{kind: undoMove, uid: tk.UID, taskID: tk.ID, prevStatus: domain.TaskStatusBacklog})
+	m.backlogSelUID = nextSel
+	m.selectedUID[domain.TaskStatusTodo] = tk.UID
+	m.reloadFromStore(false)
+	msg := fmt.Sprintf("Promoted #%s → Todo — press u to undo", tk.ID)
+	return m, m.setToast(toastInfo, msg)
+}
+
 func (m Model) moveTaskFromDetail(target domain.TaskStatus) (tea.Model, tea.Cmd) {
 	if m.detail.task.Status == target {
 		return m, nil
@@ -616,8 +779,12 @@ func (m Model) moveTaskFromDetail(target domain.TaskStatus) (tea.Model, tea.Cmd)
 		return m, m.setToast(toastError, err.Error())
 	}
 	m.undoStack = append(m.undoStack, undoEntry{kind: undoMove, uid: m.detail.task.UID, taskID: m.detail.task.ID, prevStatus: prev})
-	m.focused = target
-	m.selectedUID[target] = m.detail.task.UID
+	if target == domain.TaskStatusBacklog {
+		m.backlogSelUID = m.detail.task.UID
+	} else {
+		m.focused = target
+		m.selectedUID[target] = m.detail.task.UID
+	}
 	m.reloadFromStore(false)
 	if fresh, err := m.svc.Get(m.detail.task.UID); err == nil {
 		m.detail.task = fresh
@@ -627,13 +794,21 @@ func (m Model) moveTaskFromDetail(target domain.TaskStatus) (tea.Model, tea.Cmd)
 
 func (m Model) archiveTask(tk domain.Task) (tea.Model, tea.Cmd) {
 	prev := tk.Status
-	// Pre-select neighbor in column so cursor stays nearby after removal.
-	nextSel := m.neighborUID(tk.Status, tk.UID)
+	var nextSel string
+	if prev == domain.TaskStatusBacklog {
+		nextSel = m.neighborBacklogUID(tk.UID)
+	} else {
+		nextSel = m.neighborUID(prev, tk.UID)
+	}
 	if _, err := m.svc.Archive(tk.UID); err != nil {
 		return m, m.setToast(toastError, err.Error())
 	}
 	m.undoStack = append(m.undoStack, undoEntry{kind: undoArchive, uid: tk.UID, taskID: tk.ID, prevStatus: prev})
-	m.selectedUID[prev] = nextSel
+	if prev == domain.TaskStatusBacklog {
+		m.backlogSelUID = nextSel
+	} else {
+		m.selectedUID[prev] = nextSel
+	}
 	m.reloadFromStore(false)
 	msg := fmt.Sprintf("Archived #%s %q — press u to undo", tk.ID, truncateCell(firstLineClean(tk.Content), 32))
 	return m, m.setToast(toastInfo, msg)
@@ -651,16 +826,24 @@ func (m Model) performUndo() (tea.Model, tea.Cmd) {
 		if _, err := m.svc.Restore(last.uid, last.prevStatus); err != nil {
 			return m, m.setToast(toastError, err.Error())
 		}
-		m.focused = last.prevStatus
-		m.selectedUID[last.prevStatus] = last.uid
+		if last.prevStatus == domain.TaskStatusBacklog {
+			m.backlogSelUID = last.uid
+		} else {
+			m.focused = last.prevStatus
+			m.selectedUID[last.prevStatus] = last.uid
+		}
 		m.reloadFromStore(false)
 		return m, m.setToast(toastInfo, fmt.Sprintf("Restored #%s → %s", last.taskID, statusTitle(last.prevStatus)))
 	case undoMove:
 		if err := m.svc.Move(last.uid, last.prevStatus); err != nil {
 			return m, m.setToast(toastError, err.Error())
 		}
-		m.focused = last.prevStatus
-		m.selectedUID[last.prevStatus] = last.uid
+		if last.prevStatus == domain.TaskStatusBacklog {
+			m.backlogSelUID = last.uid
+		} else {
+			m.focused = last.prevStatus
+			m.selectedUID[last.prevStatus] = last.uid
+		}
 		m.reloadFromStore(false)
 		return m, m.setToast(toastInfo, fmt.Sprintf("Moved #%s back to %s", last.taskID, statusTitle(last.prevStatus)))
 	}
@@ -771,6 +954,26 @@ func (m *Model) recomputeFiltered() {
 		m.filtered[st] = out
 		m.clampCursor(st)
 	}
+	// Filter Backlog with the exact same Space + live filter rules.
+	blSrc := m.allTasks[domain.TaskStatusBacklog]
+	blOrder := domain.SortedOrder(blSrc)
+	blOut := make([]domain.Task, 0, len(blSrc))
+	for _, idx := range blOrder {
+		tk := blSrc[idx]
+		if !m.matchesSpace(tk.Space) {
+			continue
+		}
+		if len(tags) > 0 && !domain.HasAllTags(tk.Tags, tags) {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(tk.Content), query) &&
+			!strings.Contains(strings.ToLower(tk.Notes), query) {
+			continue
+		}
+		blOut = append(blOut, tk)
+	}
+	m.filteredBacklog = blOut
+	m.clampBacklogCursor()
 	m.clampArchiveCursor()
 }
 
@@ -797,6 +1000,20 @@ func (m *Model) clampCursor(st domain.TaskStatus) {
 	m.selectedUID[st] = items[0].UID
 }
 
+func (m *Model) clampBacklogCursor() {
+	if len(m.filteredBacklog) == 0 {
+		m.backlogSelUID = ""
+		m.backlogScroll = 0
+		return
+	}
+	for _, tk := range m.filteredBacklog {
+		if tk.UID == m.backlogSelUID {
+			return
+		}
+	}
+	m.backlogSelUID = m.filteredBacklog[0].UID
+}
+
 func (m *Model) clampArchiveCursor() {
 	if len(m.archivedTasks) == 0 {
 		m.archiveSelUID = ""
@@ -815,6 +1032,7 @@ func (m *Model) resetScrolls() {
 	for _, st := range boardStatuses {
 		m.scrollOffset[st] = 0
 	}
+	m.backlogScroll = 0
 }
 
 func (m Model) cursorIndex(st domain.TaskStatus) int {
@@ -826,6 +1044,75 @@ func (m Model) cursorIndex(st domain.TaskStatus) int {
 		}
 	}
 	return 0
+}
+
+func (m Model) backlogCursorIndex() int {
+	for i, tk := range m.filteredBacklog {
+		if tk.UID == m.backlogSelUID {
+			return i
+		}
+	}
+	return 0
+}
+
+func (m *Model) moveBacklogCursor(delta int) {
+	if len(m.filteredBacklog) == 0 {
+		return
+	}
+	idx := m.backlogCursorIndex() + delta
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(m.filteredBacklog) {
+		idx = len(m.filteredBacklog) - 1
+	}
+	m.backlogSelUID = m.filteredBacklog[idx].UID
+	dataH := max(1, m.mainHeight()-4)
+	if idx < m.backlogScroll {
+		m.backlogScroll = idx
+	}
+	if idx >= m.backlogScroll+dataH {
+		m.backlogScroll = idx - dataH + 1
+	}
+}
+
+func (m Model) neighborBacklogUID(uid string) string {
+	for i, tk := range m.filteredBacklog {
+		if tk.UID == uid {
+			if i+1 < len(m.filteredBacklog) {
+				return m.filteredBacklog[i+1].UID
+			}
+			if i-1 >= 0 {
+				return m.filteredBacklog[i-1].UID
+			}
+		}
+	}
+	return ""
+}
+
+func (m Model) selectedBacklogTask() (domain.Task, bool) {
+	if len(m.filteredBacklog) == 0 {
+		return domain.Task{}, false
+	}
+	return m.filteredBacklog[m.backlogCursorIndex()], true
+}
+
+func (m Model) allNonArchivedFlat() []domain.Task {
+	var out []domain.Task
+	for _, st := range domain.NonArchivedStatuses() {
+		out = append(out, m.allTasks[st]...)
+	}
+	return out
+}
+
+func (m Model) totalBacklogSpaceScopedCount() int {
+	n := 0
+	for _, tk := range m.allTasks[domain.TaskStatusBacklog] {
+		if m.matchesSpace(tk.Space) {
+			n++
+		}
+	}
+	return n
 }
 
 func (m Model) archiveCursorIndex() int {
@@ -996,9 +1283,12 @@ func (m Model) View() string {
 	}
 
 	mainH := m.mainHeight()
-	if m.view == viewArchive {
+	switch m.view {
+	case viewBacklog:
+		rows = append(rows, m.renderBacklogView(mainH))
+	case viewArchive:
 		rows = append(rows, m.renderArchiveView(mainH))
-	} else {
+	default:
 		rows = append(rows, m.renderBoard(mainH))
 	}
 

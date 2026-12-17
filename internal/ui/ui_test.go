@@ -447,3 +447,143 @@ func TestUI_EditFormConfirmDiscardOnEsc(t *testing.T) {
 		t.Fatalf("expected saved edit 'Existing task!', got %q", got.Content)
 	}
 }
+
+func TestUI_BacklogViewDeferPromoteUndoAndCreate(t *testing.T) {
+	m, eng, _ := newTestModel(t, false)
+	t1, _ := eng.Create(app.CreateInput{Content: "Defer me later", Status: domain.TaskStatusTodo, Space: "work/iam", Tags: []string{"idea"}})
+	_, _ = eng.Create(app.CreateInput{Content: "Keep active", Status: domain.TaskStatusDoing, Space: "work/iam"})
+	m.reloadFromStore(false)
+
+	// 1. Press 'b' on board to defer t1 to Backlog
+	m, _ = pressKeys(m, "b")
+	got, _ := eng.Get(t1.UID)
+	if got.Status != domain.TaskStatusBacklog {
+		t.Fatalf("pressing 'b' should move task to backlog, got %v", got.Status)
+	}
+	boardView := ansi.Strip(m.View())
+	if !strings.Contains(boardView, "1 backlog") {
+		t.Fatalf("expected '1 backlog' in board header:\n%s", boardView)
+	}
+
+	// 2. Press 'u' to undo defer -> back to Todo
+	m, _ = pressKeys(m, "u")
+	got, _ = eng.Get(t1.UID)
+	if got.Status != domain.TaskStatusTodo {
+		t.Fatalf("undo should restore deferred task to Todo, got %v", got.Status)
+	}
+
+	// 3. Defer again, press 'B' to open Backlog View
+	m, _ = pressKeys(m, "b", "B")
+	if m.view != viewBacklog {
+		t.Fatalf("expected viewBacklog, got %v", m.view)
+	}
+	blView := ansi.Strip(m.View())
+	for _, want := range []string{"[Backlog]", "Backlog 1", "Defer me later", "work/iam", "#idea"} {
+		if !strings.Contains(blView, want) {
+			t.Fatalf("missing %q in backlog view:\n%s", want, blView)
+		}
+	}
+
+	// 4. Press 'n' inside Backlog View -> defaults Status to Backlog
+	m, _ = pressKeys(m, "n", "W", "a", "i", "l", "s", " ", "a", "p", "p", "ctrl+s")
+	if len(m.filteredBacklog) != 2 {
+		t.Fatalf("expected 2 backlog tasks after creating inside Backlog View, got %d", len(m.filteredBacklog))
+	}
+
+	// 5. Press 't' to promote selected backlog task to Todo, then 'u' to undo
+	sel, ok := m.selectedBacklogTask()
+	if !ok {
+		t.Fatal("expected selected backlog task")
+	}
+	m, _ = pressKeys(m, "t")
+	promoted, _ := eng.Get(sel.UID)
+	if promoted.Status != domain.TaskStatusTodo {
+		t.Fatalf("pressing 't' in backlog should promote to Todo, got %v", promoted.Status)
+	}
+	m, _ = pressKeys(m, "u")
+	undone, _ := eng.Get(sel.UID)
+	if undone.Status != domain.TaskStatusBacklog {
+		t.Fatalf("undoing promote should return task to Backlog, got %v", undone.Status)
+	}
+
+	// 6. Press Esc to return to Board
+	m, _ = pressKeys(m, "esc")
+	if m.view != viewBoard {
+		t.Fatalf("esc in Backlog View should return to board, got %v", m.view)
+	}
+}
+
+func TestUI_DueAtFormBoardDetailAndCompletedAt(t *testing.T) {
+	m, eng, _ := newTestModel(t, false)
+
+	// 1. Create a task with due date + HH:MM via New Task form
+	m, _ = pressKeys(m, "n")
+	m, _ = pressKeys(m, "S", "h", "i", "p", " ", "v", "2")
+	// Tab: Content -> Space -> Status -> Star -> Tags -> Due (5 tabs)
+	m, _ = pressKeys(m, "tab", "tab", "tab", "tab", "tab")
+	if m.editForm.focus != efDue {
+		t.Fatalf("expected focus on efDue, got %v", m.editForm.focus)
+	}
+	// Type invalid due first -> Ctrl+S must keep form open with error
+	m, _ = pressKeys(m, "n", "o", "p", "e", "ctrl+s")
+	if m.overlay != overlayEdit || m.editForm.errMsg == "" {
+		t.Fatalf("invalid due should keep edit form open with error, overlay=%v err=%q", m.overlay, m.editForm.errMsg)
+	}
+	// Replace with valid overdue date+time and save
+	m.editForm.due.SetValue("2020-05-10 14:30")
+	m, _ = pressKeys(m, "ctrl+s")
+	if m.overlay != overlayNone {
+		t.Fatalf("valid due should save and close form, err=%q", m.editForm.errMsg)
+	}
+
+	items, err := eng.List(domain.TaskFilter{})
+	if err != nil || len(items) != 1 || items[0].DueAt != "2020-05-10 14:30" {
+		t.Fatalf("expected created task with DueAt=2020-05-10 14:30, got %+v (%v)", items, err)
+	}
+
+	// 2. Board row renders compact due and Detail shows Due + (overdue)
+	boardView := ansi.Strip(m.View())
+	if !strings.Contains(boardView, "20-05-10") && !strings.Contains(boardView, "2020-05-10") {
+		t.Fatalf("expected due date in board row:\n%s", boardView)
+	}
+	m, _ = pressKeys(m, "enter")
+	detView := ansi.Strip(m.View())
+	if !strings.Contains(detView, "Due") || !strings.Contains(detView, "2020-05-10 14:30 (overdue)") {
+		t.Fatalf("expected overdue Due line in detail view:\n%s", detView)
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// 3. Editing only Due triggers Esc discard confirmation
+	m, _ = pressKeys(m, "e", "tab", "tab", "tab", "tab", "tab")
+	m.editForm.due.SetValue("2099-12-31")
+	m, _ = pressKeys(m, "esc")
+	if m.overlay != overlayEdit || !m.editForm.confirmDiscard {
+		t.Fatalf("modifying only Due must trigger confirmDiscard on Esc")
+	}
+	m, _ = pressKeys(m, "ctrl+s")
+	updated, _ := eng.Get(items[0].UID)
+	if updated.DueAt != "2099-12-31" {
+		t.Fatalf("expected date-only DueAt=2099-12-31, got %q", updated.DueAt)
+	}
+
+	// 4. Move Todo -> Doing -> Done sets CompletedAt and displays Completed in Detail
+	m, _ = pressKeys(m, "L", "L", "enter")
+	doneTask, _ := eng.Get(items[0].UID)
+	if doneTask.Status != domain.TaskStatusDone || doneTask.CompletedAt == 0 {
+		t.Fatalf("expected Done with CompletedAt set, got %+v", doneTask)
+	}
+	doneDet := ansi.Strip(m.View())
+	if !strings.Contains(doneDet, "Completed ") {
+		t.Fatalf("expected Completed timestamp in detail view:\n%s", doneDet)
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// 5. Backlog view shows DUE column when a backlog task has a due date
+	_, _ = eng.Create(app.CreateInput{Content: "Later deadline", Status: domain.TaskStatusBacklog, DueAt: "2099-06-15"})
+	m.reloadFromStore(false)
+	m, _ = pressKeys(m, "B")
+	blView := ansi.Strip(m.View())
+	if !strings.Contains(blView, "DUE") || !strings.Contains(blView, "2099-06-15") {
+		t.Fatalf("expected DUE column and value in backlog view:\n%s", blView)
+	}
+}

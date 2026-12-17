@@ -122,9 +122,22 @@ func TestCLI_CreateListShowSearchEditUIDWorkflow(t *testing.T) {
 	if !strings.Contains(delOut, created.UID) {
 		t.Fatalf("expected archived_uid in delete JSON, got %s", delOut)
 	}
-	restoreOut := executeCLI(t, repo, "restore", created.UID, "-s", "done", "--json")
-	if !strings.Contains(restoreOut, `"status": "done"`) {
-		t.Fatalf("expected restored done task, got %s", restoreOut)
+	restoreOut := executeCLI(t, repo, "restore", created.UID, "-s", "backlog", "--json")
+	if !strings.Contains(restoreOut, `"status": "backlog"`) {
+		t.Fatalf("expected restored backlog task, got %s", restoreOut)
+	}
+	// Default list hides backlog; -s backlog and --all include it
+	defaultList := executeCLI(t, repo, "list", "--json")
+	if strings.Contains(defaultList, created.UID) {
+		t.Fatalf("default list must hide backlog task:\n%s", defaultList)
+	}
+	backlogList := executeCLI(t, repo, "list", "-s", "backlog", "--json")
+	if !strings.Contains(backlogList, created.UID) {
+		t.Fatalf("list -s backlog must include backlog task:\n%s", backlogList)
+	}
+	allList := executeCLI(t, repo, "list", "--all", "--json")
+	if !strings.Contains(allList, created.UID) {
+		t.Fatalf("list --all must include backlog task:\n%s", allList)
 	}
 }
 
@@ -223,5 +236,73 @@ func TestCLI_UISubcommandPassesInitialSpace(t *testing.T) {
 	}
 	if gotSpace != "work/iam" {
 		t.Fatalf("expected initialSpace work/iam, got %q", gotSpace)
+	}
+}
+
+func TestCLI_DueAtAndCompletedAtWorkflow(t *testing.T) {
+	repo := &testConfigRepo{cfg: repository.Config{StorageRoot: t.TempDir()}}
+
+	// Create overdue date+time task and future date-only task
+	rawLate := executeCLI(t, repo, "create", "Past deadline", "--due", "2020-01-15 09:30", "--json")
+	var late taskJSON
+	if err := json.Unmarshal([]byte(rawLate), &late); err != nil {
+		t.Fatalf("unmarshal late: %v", err)
+	}
+	if late.DueAt != "2020-01-15 09:30" || late.CompletedAt != 0 {
+		t.Fatalf("unexpected late task: %+v", late)
+	}
+
+	rawFuture := executeCLI(t, repo, "create", "Future task", "--due", "2099-05-01", "--json")
+	var future taskJSON
+	if err := json.Unmarshal([]byte(rawFuture), &future); err != nil {
+		t.Fatalf("unmarshal future: %v", err)
+	}
+	if future.DueAt != "2099-05-01" {
+		t.Fatalf("unexpected future due: %+v", future)
+	}
+
+	// --overdue returns only past deadline task
+	rawOver := executeCLI(t, repo, "list", "--overdue", "--json")
+	var over []taskJSON
+	if err := json.Unmarshal([]byte(rawOver), &over); err != nil || len(over) != 1 || over[0].UID != late.UID {
+		t.Fatalf("expected 1 overdue task, got %+v (%v)", over, err)
+	}
+
+	// --due-before filters accurately
+	rawBefore := executeCLI(t, repo, "list", "--due-before", "2021-01-01", "--json")
+	var before []taskJSON
+	if err := json.Unmarshal([]byte(rawBefore), &before); err != nil || len(before) != 1 || before[0].UID != late.UID {
+		t.Fatalf("expected 1 task due before 2021-01-01, got %+v (%v)", before, err)
+	}
+
+	// Edit: mark done -> sets completed_at; clear due -> clears due_at
+	rawDone := executeCLI(t, repo, "edit", late.UID, "-s", "done", "--clear-due", "--json")
+	var doneTask taskJSON
+	if err := json.Unmarshal([]byte(rawDone), &doneTask); err != nil {
+		t.Fatalf("unmarshal done: %v", err)
+	}
+	if doneTask.CompletedAt == 0 || doneTask.DueAt != "" {
+		t.Fatalf("expected completed_at set and due_at cleared, got %+v", doneTask)
+	}
+
+	// Show displays Completed
+	showOut := executeCLI(t, repo, "show", late.UID)
+	if !strings.Contains(showOut, "Completed:") {
+		t.Fatalf("expected Completed in show output:\n%s", showOut)
+	}
+
+	// Reopening clears completed_at
+	rawReopen := executeCLI(t, repo, "edit", late.UID, "-s", "todo", "--due", "2099-12-31 18:00", "--json")
+	var reopened taskJSON
+	if err := json.Unmarshal([]byte(rawReopen), &reopened); err != nil {
+		t.Fatalf("unmarshal reopen: %v", err)
+	}
+	if reopened.CompletedAt != 0 || reopened.DueAt != "2099-12-31 18:00" {
+		t.Fatalf("expected completed_at cleared and due updated, got %+v", reopened)
+	}
+
+	// Conflicting --due and --clear-due rejected
+	if _, _, err := executeCLIRaw(repo, Dependencies{}, "edit", late.UID, "--due", "today", "--clear-due", "--json"); err == nil {
+		t.Fatal("expected error when combining --due and --clear-due")
 	}
 }

@@ -59,10 +59,27 @@ func (d *detailModel) render(t uiTheme, termW, termH int) string {
 		"     " + t.textMuted.Render("Space ") + spaceVal +
 		"     " + t.textMuted.Render("Tags ") + tagsVal
 
+	// Optional Due line
+	metaDue := ""
+	if d.task.DueAt != "" {
+		urgency := domain.ClassifyDue(d.task.DueAt, d.task.Status, time.Now())
+		dueText := d.task.DueAt
+		switch urgency {
+		case domain.DueOverdue:
+			dueText += " (overdue)"
+		case domain.DueSoon:
+			dueText += " (due soon)"
+		}
+		metaDue = t.textMuted.Render("Due    ") + t.dueStyle(urgency).Render(dueText)
+	}
+
 	// Metadata row 2: timestamps
 	tsParts := []string{"Created " + fmtTimestamp(d.task.CreatedAt)}
 	if d.task.StartedAt != 0 {
 		tsParts = append(tsParts, "Started "+fmtTimestamp(d.task.StartedAt))
+	}
+	if d.task.CompletedAt != 0 {
+		tsParts = append(tsParts, "Completed "+fmtTimestamp(d.task.CompletedAt))
 	}
 	if d.task.UpdatedAt != 0 {
 		tsParts = append(tsParts, "Updated "+relativeTime(d.task.UpdatedAt))
@@ -79,9 +96,12 @@ func (d *detailModel) render(t uiTheme, termW, termH int) string {
 	}
 
 	// Fixed chrome height:
-	// top(1) + blank(1) + contentLines + blank(1) + meta1(1) + meta2(1) + blank(1)
-	// + notesDivider(1) + footerDivider(1) + footer(1) + bottom(1) = 9 + len(contentLines)
+	// top(1) + blank(1) + contentLines + blank(1) + meta1(1) + [metaDue(1)] + meta2(1) + blank(1)
+	// + notesDivider(1) + footerDivider(1) + footer(1) + bottom(1) = 9 + len(contentLines) [+1]
 	fixedH := 9 + len(contentLines)
+	if metaDue != "" {
+		fixedH++
+	}
 	notesAvail := max(3, maxH-fixedH)
 	if len(noteLines) > 0 && len(noteLines) < notesAvail {
 		notesAvail = len(noteLines)
@@ -107,6 +127,9 @@ func (d *detailModel) render(t uiTheme, termW, termH int) string {
 	}
 	lines = append(lines, t.wrapBoxLine(w, "", true, false))
 	lines = append(lines, t.wrapBoxLine(w, "  "+meta1, true, false))
+	if metaDue != "" {
+		lines = append(lines, t.wrapBoxLine(w, "  "+metaDue, true, false))
+	}
 	lines = append(lines, t.wrapBoxLine(w, "  "+meta2, true, false))
 	lines = append(lines, t.wrapBoxLine(w, "", true, false))
 

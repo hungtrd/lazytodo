@@ -33,6 +33,9 @@ func (m Model) renderHeader() string {
 		leftParts = append(leftParts, t.spacePill.Render("[Archive]"))
 		leftParts = append(leftParts, t.textMuted.Render(fmt.Sprintf("%d archived", len(m.archivedTasks))))
 	} else {
+		if m.view == viewBacklog {
+			leftParts = append(leftParts, t.spacePill.Render("[Backlog]"))
+		}
 		// Space pill.
 		spaceLabel := "All spaces"
 		if m.spaceFilter == domain.SpaceNone {
@@ -58,23 +61,34 @@ func (m Model) renderHeader() string {
 
 		// Counts summary.
 		if !m.filterEditing {
-			totalAll := m.totalActiveCount()
-			todoN := len(m.filtered[domain.TaskStatusTodo])
-			doingN := len(m.filtered[domain.TaskStatusDoing])
-			doneN := len(m.filtered[domain.TaskStatusDone])
-			shown := todoN + doingN + doneN
+			if m.view == viewBacklog {
+				leftParts = append(leftParts, t.textMuted.Render(fmt.Sprintf("%d backlog", len(m.filteredBacklog))))
+			} else {
+				totalAll := m.totalActiveCount()
+				backlogN := len(m.filteredBacklog)
+				todoN := len(m.filtered[domain.TaskStatusTodo])
+				doingN := len(m.filtered[domain.TaskStatusDoing])
+				doneN := len(m.filtered[domain.TaskStatusDone])
+				shown := todoN + doingN + doneN
 
-			switch {
-			case totalAll == 0:
-				leftParts = append(leftParts, t.textMuted.Render("0 tasks"))
-			case shown == 0 && (m.spaceFilter != "" || strings.TrimSpace(m.filterRaw) != ""):
-				leftParts = append(leftParts, t.textMuted.Render(fmt.Sprintf("0 of %d", totalAll)))
-			default:
-				sep := " " + t.mutedBorder.Render(glyphDot) + " "
-				counts := t.textMuted.Render(fmt.Sprintf("%d todo", todoN)) + sep +
-					t.statusDoing.Render(fmt.Sprintf("%d doing", doingN)) + sep +
-					t.textMuted.Render(fmt.Sprintf("%d done", doneN))
-				leftParts = append(leftParts, counts)
+				switch {
+				case totalAll == 0 && len(m.allTasks[domain.TaskStatusBacklog]) == 0:
+					leftParts = append(leftParts, t.textMuted.Render("0 tasks"))
+				case shown == 0 && (m.spaceFilter != "" || strings.TrimSpace(m.filterRaw) != ""):
+					leftParts = append(leftParts, t.textMuted.Render(fmt.Sprintf("0 of %d", totalAll)))
+				default:
+					sep := " " + t.mutedBorder.Render(glyphDot) + " "
+					var parts []string
+					if backlogN > 0 {
+						parts = append(parts, t.textMuted.Render(fmt.Sprintf("%d backlog", backlogN)))
+					}
+					parts = append(parts,
+						t.textMuted.Render(fmt.Sprintf("%d todo", todoN)),
+						t.statusDoing.Render(fmt.Sprintf("%d doing", doingN)),
+						t.textMuted.Render(fmt.Sprintf("%d done", doneN)),
+					)
+					leftParts = append(leftParts, strings.Join(parts, sep))
+				}
 			}
 		}
 	}
@@ -133,8 +147,14 @@ func (m Model) renderFilterBar() string {
 	}
 	left := " " + prompt + " " + renderedVal + cursor
 
-	shown := len(m.filtered[domain.TaskStatusTodo]) + len(m.filtered[domain.TaskStatusDoing]) + len(m.filtered[domain.TaskStatusDone])
-	total := m.totalSpaceScopedCount()
+	var shown, total int
+	if m.view == viewBacklog {
+		shown = len(m.filteredBacklog)
+		total = m.totalBacklogSpaceScopedCount()
+	} else {
+		shown = len(m.filtered[domain.TaskStatusTodo]) + len(m.filtered[domain.TaskStatusDoing]) + len(m.filtered[domain.TaskStatusDone])
+		total = m.totalSpaceScopedCount()
+	}
 	right := t.textMuted.Render(fmt.Sprintf("%d / %d matches", shown, total)) + " "
 
 	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
@@ -195,6 +215,20 @@ func (m Model) renderFooter() string {
 			renderKeyPair(t, "ctrl+n/p", "move cursor"),
 		}
 		alwaysKeep = 2
+	case m.view == viewBacklog:
+		items = []string{
+			renderKeyPair(t, "j/k", "move"),
+			renderKeyPair(t, "t", "promote → Todo"),
+			renderKeyPair(t, "enter", "detail"),
+			renderKeyPair(t, "n", "new"),
+			renderKeyPair(t, "e", "edit"),
+			renderKeyPair(t, "p", "space"),
+			renderKeyPair(t, "/", "filter"),
+			renderKeyPair(t, "d", "archive"),
+			renderKeyPair(t, "B/esc", "board"),
+			renderKeyPair(t, "?", "help"),
+		}
+		alwaysKeep = 2
 	case m.view == viewArchive:
 		items = []string{
 			renderKeyPair(t, "j/k", "move"),
@@ -242,6 +276,7 @@ func (m Model) renderFooter() string {
 			renderKeyPair(t, "e", "edit"),
 			renderKeyPair(t, "p", "space"),
 			renderKeyPair(t, "/", "filter"),
+			renderKeyPair(t, "B", "backlog"),
 			renderKeyPair(t, "d", "archive"),
 			renderKeyPair(t, "?", "help"),
 			renderKeyPair(t, "q", "quit"),

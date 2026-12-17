@@ -201,3 +201,54 @@ func TestMergeTaskData_EqualTimestampTieBreakIsCommutative(t *testing.T) {
 		t.Fatalf("equal-timestamp merge not commutative:\nAB=%+v\nBA=%+v", gotAB, gotBA)
 	}
 }
+
+func TestMergeTaskData_DueAtAndCompletedAt(t *testing.T) {
+	base := domain.Task{
+		ID: "1", UID: "u1", Content: "Ship release", Status: domain.TaskStatusDoing,
+		CreatedAt: 10, UpdatedAt: 10,
+	}
+	// Side A sets due_at at t=20
+	ours := base.Clone()
+	ours.DueAt = "2026-12-20 14:30"
+	ours.UpdatedAt = 20
+
+	// Side B completes task at t=30
+	theirs := base.Clone()
+	theirs.Status = domain.TaskStatusDone
+	theirs.CompletedAt = 30
+	theirs.UpdatedAt = 30
+
+	merged, err := MergeTaskData(taskData(2, base), taskData(2, ours), taskData(2, theirs))
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	got, ok := findByUID(t, merged, "u1")
+	if !ok {
+		t.Fatal("merged task missing")
+	}
+	if got.DueAt != "2026-12-20 14:30" {
+		t.Fatalf("expected DueAt to survive disjoint edit, got %q", got.DueAt)
+	}
+	if got.Status != domain.TaskStatusDone || got.CompletedAt != 30 {
+		t.Fatalf("expected Done with CompletedAt=30, got status=%v completed=%d", got.Status, got.CompletedAt)
+	}
+
+	// Reopening clears CompletedAt even if the other side kept Done.
+	reopenBase := got.Clone()
+	reopenOurs := reopenBase.Clone()
+	reopenOurs.Status = domain.TaskStatusTodo
+	reopenOurs.CompletedAt = 0
+	reopenOurs.UpdatedAt = 50
+	reopenTheirs := reopenBase.Clone()
+	reopenTheirs.Content = "Ship release v2"
+	reopenTheirs.UpdatedAt = 40
+
+	merged2, err := MergeTaskData(taskData(2, reopenBase), taskData(2, reopenOurs), taskData(2, reopenTheirs))
+	if err != nil {
+		t.Fatalf("merge reopen: %v", err)
+	}
+	got2, _ := findByUID(t, merged2, "u1")
+	if got2.Status != domain.TaskStatusTodo || got2.CompletedAt != 0 || got2.Content != "Ship release v2" {
+		t.Fatalf("unexpected reopened merge result: %+v", got2)
+	}
+}

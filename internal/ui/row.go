@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -12,19 +13,24 @@ import (
 
 const (
 	minRowContentWidth = 16
+	maxRowDueWidth     = 16
 	maxRowSpaceWidth   = 12
 	maxRowTagsWidth    = 18
 )
 
 // rowLayout captures column-wide alignment measurements so every row inside a
-// column lines up cleanly along cursor, star, ID, content, space, tags, notes.
+// column lines up cleanly along cursor, star, ID, content, space, tags, due, notes.
 type rowLayout struct {
 	innerW         int // inside borders (colW - 2); includes 1-cell left & right pad
 	idWidth        int // max visual width of "#id" in column
+	dueWidth       int // 0 if hidden
 	spaceWidth     int // 0 if hidden
 	tagsWidth      int // 0 if hidden
+	showDue        bool
+	compactDue     bool // true in narrow panes: drops year century / time when needed
 	showSpace      bool
 	showTags       bool
+	now            time.Time
 	activeSpace    string   // current space filter ("", "none", "work", "work/iam")
 	exactSpace     bool     // true when Tab exact mode is active
 	activeTags     []string // active #tags in filter (hidden on rows per Spec 1)
@@ -53,9 +59,11 @@ func computeRowLayout(colW int, tasks []domain.Task, activeSpace string, exactSp
 		}
 	}
 
+	now := time.Now()
 	rl := rowLayout{
 		innerW:         innerW,
 		idWidth:        idW,
+		now:            now,
 		activeSpace:    activeSpace,
 		exactSpace:     exactSpace,
 		activeTags:     activeTags,
@@ -65,6 +73,24 @@ func computeRowLayout(colW int, tasks []domain.Task, activeSpace string, exactSp
 
 	// Fixed slots: cursor(1) + sp(1) + star(1) + sp(1) + id(idW) + sp(1) + ... + sp(1) + notes(1)
 	fixed := 1 + 1 + 1 + 1 + idW + 1 + 1 + 1
+
+	// Measure max due label width (full short form vs compact form for narrow panes).
+	maxDueFull := 0
+	maxDueCompact := 0
+	for _, tk := range tasks {
+		if tk.DueAt == "" {
+			continue
+		}
+		if w := lipgloss.Width(domain.FormatDueShort(tk.DueAt, now)); w > maxDueFull {
+			maxDueFull = w
+		}
+		if w := lipgloss.Width(formatDueCompact(tk.DueAt, now)); w > maxDueCompact {
+			maxDueCompact = w
+		}
+	}
+	if maxDueFull > maxRowDueWidth {
+		maxDueFull = maxRowDueWidth
+	}
 
 	// Measure max space label width if space pill should appear.
 	maxSpace := 0
@@ -90,8 +116,20 @@ func computeRowLayout(colW int, tasks []domain.Task, activeSpace string, exactSp
 		maxTags = maxRowTagsWidth
 	}
 
-	// Budget priority (Spec 1): content >= 16 first, then space, then tags.
+	// Budget priority: content >= 16 first, then due (full or compact), then space, then tags.
 	rem := usable - fixed
+	if maxDueFull > 0 {
+		if rem-(maxDueFull+1) >= minRowContentWidth {
+			rl.showDue = true
+			rl.dueWidth = maxDueFull
+			rem -= maxDueFull + 1
+		} else if maxDueCompact > 0 && rem-(maxDueCompact+1) >= minRowContentWidth {
+			rl.showDue = true
+			rl.compactDue = true
+			rl.dueWidth = maxDueCompact
+			rem -= maxDueCompact + 1
+		}
+	}
 	if maxSpace > 0 && rem-(maxSpace+1) >= minRowContentWidth {
 		rl.showSpace = true
 		rl.spaceWidth = maxSpace
@@ -212,6 +250,18 @@ func (t uiTheme) renderTaskRow(tk domain.Task, rl rowLayout, isSelected, colFocu
 		tagsCell = t.withSel(t.tag, sel).Render(lbl) + t.selSpace(rl.tagsWidth-w, sel)
 	}
 
+	var dueCell string
+	if rl.showDue {
+		lbl := domain.FormatDueShort(tk.DueAt, rl.now)
+		if rl.compactDue {
+			lbl = formatDueCompact(tk.DueAt, rl.now)
+		}
+		lbl = truncateCell(lbl, rl.dueWidth)
+		w := lipgloss.Width(lbl)
+		st := t.dueStyle(domain.ClassifyDue(tk.DueAt, tk.Status, rl.now))
+		dueCell = t.withSel(st, sel).Render(lbl) + t.selSpace(rl.dueWidth-w, sel)
+	}
+
 	// Compute content width budget.
 	usable := max(0, rl.innerW-2)
 	used := 1 + 1 + 1 + 1 + rl.idWidth + 1 + 1 + 1 // cursor sp star sp id sp ... sp notes
@@ -220,6 +270,9 @@ func (t uiTheme) renderTaskRow(tk domain.Task, rl rowLayout, isSelected, colFocu
 	}
 	if rl.showTags {
 		used += rl.tagsWidth + 1
+	}
+	if rl.showDue {
+		used += rl.dueWidth + 1
 	}
 	contentW := max(1, usable-used)
 
@@ -254,10 +307,45 @@ func (t uiTheme) renderTaskRow(tk domain.Task, rl rowLayout, isSelected, colFocu
 		b.WriteString(t.selSpace(1, sel))
 		b.WriteString(tagsCell)
 	}
+	if rl.showDue {
+		b.WriteString(t.selSpace(1, sel))
+		b.WriteString(dueCell)
+	}
 	b.WriteString(t.selSpace(1, sel))
 	b.WriteString(notesCell)
 	b.WriteString(pad)
 	return b.String()
+}
+
+func formatDueCompact(dueAt string, now time.Time) string {
+	if dueAt == "" {
+		return ""
+	}
+	today := now.Format("2006-01-02")
+	tomorrow := now.AddDate(0, 0, 1).Format("2006-01-02")
+	datePart := dueAt
+	timePart := ""
+	if domain.DueHasTime(dueAt) {
+		datePart = dueAt[:10]
+		timePart = dueAt[11:]
+	}
+	switch datePart {
+	case today:
+		if timePart != "" {
+			return timePart
+		}
+		return "today"
+	case tomorrow:
+		return "tmrw"
+	}
+	parsed, err := time.Parse("2006-01-02", datePart)
+	if err != nil {
+		return dueAt
+	}
+	if parsed.Year() == now.Year() {
+		return parsed.Format("Jan 02")
+	}
+	return parsed.Format("06-01-02")
 }
 
 func firstLineClean(s string) string {

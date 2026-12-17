@@ -12,6 +12,8 @@ func TestParseTaskStatus(t *testing.T) {
 		want    TaskStatus
 		wantErr bool
 	}{
+		{"backlog", TaskStatusBacklog, false},
+		{"BACKLOG", TaskStatusBacklog, false},
 		{"todo", TaskStatusTodo, false},
 		{"DOING", TaskStatusDoing, false},
 		{" done ", TaskStatusDone, false},
@@ -152,6 +154,18 @@ func TestTaskFilterMatches(t *testing.T) {
 	archived.Status = TaskStatusArchived
 	if (TaskFilter{}).Matches(archived) {
 		t.Fatal("unfiltered TaskFilter must hide archived")
+	}
+	backlog := item.Clone()
+	backlog.Status = TaskStatusBacklog
+	if (TaskFilter{}).Matches(backlog) {
+		t.Fatal("unfiltered TaskFilter must hide backlog")
+	}
+	if !(TaskFilter{IncludeArchived: true}).Matches(backlog) {
+		t.Fatal("IncludeArchived (--all) must include backlog")
+	}
+	blStatus := TaskStatusBacklog
+	if !(TaskFilter{Status: &blStatus}).Matches(backlog) {
+		t.Fatal("explicit Status=backlog filter must match backlog")
 	}
 	if !(TaskFilter{IncludeArchived: true}).Matches(archived) {
 		t.Fatal("IncludeArchived must show archived")

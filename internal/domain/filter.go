@@ -1,6 +1,9 @@
 package domain
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // TaskFilter describes criteria for listing or searching tasks.
 type TaskFilter struct {
@@ -9,6 +12,9 @@ type TaskFilter struct {
 	Space           string   // normalized filter: "", "none", or space prefix
 	Tags            []string // normalized required tags (AND logic)
 	StarredOnly     bool
+	OverdueOnly     bool
+	DueBefore       string // normalized "YYYY-MM-DD" or "YYYY-MM-DD HH:MM"
+	Now             time.Time
 	Query           string // case-insensitive substring match against Content or Notes
 }
 
@@ -18,7 +24,7 @@ func (f TaskFilter) Matches(t Task) bool {
 		if t.Status != *f.Status {
 			return false
 		}
-	} else if !f.IncludeArchived && t.Status == TaskStatusArchived {
+	} else if !f.IncludeArchived && (t.Status == TaskStatusArchived || t.Status == TaskStatusBacklog) {
 		return false
 	}
 	if !MatchSpace(t.Space, f.Space) {
@@ -28,6 +34,16 @@ func (f TaskFilter) Matches(t Task) bool {
 		return false
 	}
 	if f.StarredOnly && !t.IsStarred {
+		return false
+	}
+	now := f.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if f.OverdueOnly && ClassifyDue(t.DueAt, t.Status, now) != DueOverdue {
+		return false
+	}
+	if f.DueBefore != "" && !DueOnOrBefore(t.DueAt, f.DueBefore, now.Location()) {
 		return false
 	}
 	if q := strings.ToLower(strings.TrimSpace(f.Query)); q != "" {

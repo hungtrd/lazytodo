@@ -270,3 +270,93 @@ func TestConfigService_BlocksChangeWhileSyncEnabledAndCopiesSettings(t *testing.
 		t.Fatalf("settings.json not moved: %v", err)
 	}
 }
+
+func TestEngine_DueAtAndCompletedAtLifecycle(t *testing.T) {
+	eng, _, _ := newTestEngine(t)
+	loc := time.FixedZone("ICT", 7*3600)
+	cur := time.Date(2026, 12, 17, 10, 0, 0, 0, loc)
+	eng.now = func() time.Time { return cur }
+
+	// Create with date-only due
+	t1, err := eng.Create(CreateInput{
+		Content: "Date only",
+		Status:  domain.TaskStatusTodo,
+		DueAt:   "2026-12-20",
+	})
+	if err != nil {
+		t.Fatalf("create date-only: %v", err)
+	}
+	if t1.DueAt != "2026-12-20" || t1.CompletedAt != 0 {
+		t.Fatalf("unexpected t1: %+v", t1)
+	}
+
+	// Create with relative date+time due
+	t2, err := eng.Create(CreateInput{
+		Content: "Date with time",
+		Status:  domain.TaskStatusTodo,
+		DueAt:   "today 09:00",
+	})
+	if err != nil {
+		t.Fatalf("create date+time: %v", err)
+	}
+	if t2.DueAt != "2026-12-17 09:00" {
+		t.Fatalf("expected 2026-12-17 09:00, got %q", t2.DueAt)
+	}
+
+	// Create directly in done sets CompletedAt
+	tDone, err := eng.Create(CreateInput{
+		Content: "Already finished",
+		Status:  domain.TaskStatusDone,
+	})
+	if err != nil {
+		t.Fatalf("create done: %v", err)
+	}
+	if tDone.CompletedAt != cur.Unix() {
+		t.Fatalf("expected CompletedAt=%d, got %d", cur.Unix(), tDone.CompletedAt)
+	}
+
+	// List --overdue and --due-before
+	overdue, err := eng.List(domain.TaskFilter{OverdueOnly: true})
+	if err != nil || len(overdue) != 1 || overdue[0].UID != t2.UID {
+		t.Fatalf("expected only t2 overdue, got %+v (%v)", overdue, err)
+	}
+	dueSoon, err := eng.List(domain.TaskFilter{DueBefore: "tomorrow"})
+	if err != nil || len(dueSoon) != 1 || dueSoon[0].UID != t2.UID {
+		t.Fatalf("expected only t2 due before tomorrow, got %+v (%v)", dueSoon, err)
+	}
+
+	// Update due and reject conflicting --due + --clear-due
+	newDue := "tomorrow 15:30"
+	if _, err := eng.Update(t1.UID, Patch{DueAt: &newDue, ClearDue: true}); err == nil {
+		t.Fatal("expected error combining DueAt and ClearDue")
+	}
+	t1, err = eng.Update(t1.UID, Patch{DueAt: &newDue})
+	if err != nil || t1.DueAt != "2026-12-18 15:30" {
+		t.Fatalf("update due failed: %+v, %v", t1, err)
+	}
+	t1, err = eng.Update(t1.UID, Patch{ClearDue: true})
+	if err != nil || t1.DueAt != "" {
+		t.Fatalf("clear due failed: %+v, %v", t1, err)
+	}
+
+	// Move to done sets CompletedAt, archive preserves it, restore to todo clears it
+	cur = cur.Add(time.Hour)
+	doneStatus := domain.TaskStatusDone
+	t1, err = eng.Update(t1.UID, Patch{Status: &doneStatus})
+	if err != nil || t1.CompletedAt != cur.Unix() {
+		t.Fatalf("expected CompletedAt=%d on done, got %+v (%v)", cur.Unix(), t1, err)
+	}
+	completedTS := t1.CompletedAt
+
+	cur = cur.Add(time.Hour)
+	t1, err = eng.Archive(t1.UID)
+	if err != nil || t1.CompletedAt != completedTS || t1.ArchivedAt != cur.Unix() {
+		t.Fatalf("archive must preserve CompletedAt=%d, got %+v (%v)", completedTS, t1, err)
+	}
+
+	cur = cur.Add(time.Hour)
+	t1, err = eng.Restore(t1.UID, domain.TaskStatusTodo)
+	if err != nil || t1.CompletedAt != 0 {
+		t.Fatalf("restore to todo must clear CompletedAt, got %+v (%v)", t1, err)
+	}
+}

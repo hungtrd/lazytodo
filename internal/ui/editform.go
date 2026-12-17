@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/textinput"
@@ -33,6 +34,7 @@ const (
 	efStatus
 	efStarred
 	efTags
+	efDue
 	efNotes
 	efCount
 )
@@ -53,6 +55,7 @@ type editFormModel struct {
 	status  domain.TaskStatus
 	starred bool
 	tags    textinput.Model
+	due     textinput.Model
 	notes   textarea.Model
 
 	focus          editField
@@ -91,10 +94,19 @@ func newEditFormModel(item domain.Task, isNew bool, renderer *lipgloss.Renderer,
 		ti.CursorEnd()
 	}
 
+	di := textinput.New()
+	di.Placeholder = "YYYY-MM-DD [HH:MM]"
+	di.Prompt = ""
+	di.CharLimit = 32
+	if item.DueAt != "" {
+		di.SetValue(item.DueAt)
+		di.CursorEnd()
+	}
+
 	na := textarea.New()
 	na.Placeholder = "Optional multi-line notes…"
 	na.CharLimit = 0 // unbounded multi-line notes
-	na.SetHeight(6)
+	na.SetHeight(5)
 	na.ShowLineNumbers = false
 	na.SetValue(item.Notes)
 	na.CursorEnd()
@@ -108,6 +120,7 @@ func newEditFormModel(item domain.Task, isNew bool, renderer *lipgloss.Renderer,
 		status:   item.Status,
 		starred:  item.IsStarred,
 		tags:     ti,
+		due:      di,
 		notes:    na,
 		focus:    efContent,
 		theme:    newUITheme(renderer, selBg),
@@ -133,6 +146,10 @@ func (f *editFormModel) isModified() bool {
 	if err != nil || !slices.Equal(tgs, f.original.Tags) {
 		return true
 	}
+	due, err := domain.ParseDueAt(f.due.Value(), time.Now())
+	if err != nil || due != f.original.DueAt {
+		return true
+	}
 	return false
 }
 
@@ -140,6 +157,7 @@ func (f *editFormModel) moveFocus(delta int) {
 	f.content.Blur()
 	f.space.Blur()
 	f.tags.Blur()
+	f.due.Blur()
 	f.notes.Blur()
 
 	f.focus = editField((int(f.focus) + delta + int(efCount)) % int(efCount))
@@ -150,6 +168,8 @@ func (f *editFormModel) moveFocus(delta int) {
 		f.space.Focus()
 	case efTags:
 		f.tags.Focus()
+	case efDue:
+		f.due.Focus()
 	case efNotes:
 		f.notes.Focus()
 	}
@@ -273,6 +293,14 @@ func (f *editFormModel) update(msg tea.Msg) tea.Cmd {
 			var cmd tea.Cmd
 			f.tags, cmd = f.tags.Update(msg)
 			return cmd
+		case efDue:
+			if msg.Type == tea.KeyEnter {
+				f.moveFocus(1)
+				return nil
+			}
+			var cmd tea.Cmd
+			f.due, cmd = f.due.Update(msg)
+			return cmd
 		case efNotes:
 			var cmd tea.Cmd
 			f.notes, cmd = f.notes.Update(msg)
@@ -292,6 +320,9 @@ func (f *editFormModel) validate() error {
 	if _, err := domain.ParseTags([]string{f.tags.Value()}); err != nil {
 		return err
 	}
+	if _, err := domain.ParseDueAt(f.due.Value(), time.Now()); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -307,6 +338,10 @@ func (f *editFormModel) toCreateInput() (app.CreateInput, error) {
 	if err != nil {
 		return app.CreateInput{}, err
 	}
+	due, err := domain.ParseDueAt(f.due.Value(), time.Now())
+	if err != nil {
+		return app.CreateInput{}, err
+	}
 	return app.CreateInput{
 		Content: strings.TrimSpace(f.content.Value()),
 		Notes:   strings.TrimSpace(f.notes.Value()),
@@ -314,6 +349,7 @@ func (f *editFormModel) toCreateInput() (app.CreateInput, error) {
 		Space:   space,
 		Tags:    tags,
 		Starred: f.starred,
+		DueAt:   due,
 	}, nil
 }
 
@@ -328,6 +364,10 @@ func (f *editFormModel) toPatch() (app.Patch, bool, error) {
 		return app.Patch{}, false, err
 	}
 	tags, err := domain.ParseTags([]string{f.tags.Value()})
+	if err != nil {
+		return app.Patch{}, false, err
+	}
+	due, err := domain.ParseDueAt(f.due.Value(), time.Now())
 	if err != nil {
 		return app.Patch{}, false, err
 	}
@@ -365,6 +405,14 @@ func (f *editFormModel) toPatch() (app.Patch, bool, error) {
 		p.Tags = tags
 		changed = true
 	}
+	if due != f.original.DueAt {
+		if due == "" {
+			p.ClearDue = true
+		} else {
+			p.DueAt = &due
+		}
+		changed = true
+	}
 	return p, changed, nil
 }
 
@@ -377,10 +425,11 @@ func (f *editFormModel) render(t uiTheme, termW, termH int) string {
 	f.content.Width = max(16, boxW-4)
 	f.space.Width = 18
 	f.tags.Width = 20
+	f.due.Width = 20
 	f.notes.SetWidth(max(20, boxW-4))
-	notesH := 6
+	notesH := 5
 	if termH > 0 && termH < 24 {
-		notesH = max(3, termH-16)
+		notesH = max(3, termH-17)
 	}
 	f.notes.SetHeight(notesH)
 
@@ -450,6 +499,11 @@ func (f *editFormModel) render(t uiTheme, termW, termH int) string {
 	tagsBox := bracket(efTags, f.tags.View(), 20)
 	tagsRow := mark(efTags) + " " + t.textMuted.Render("Tags  ") + tagsBox + "   " + t.textMuted.Render("comma separated "+glyphDot+" # optional")
 	lines = append(lines, t.wrapBoxLine(w, tagsRow, true, false))
+
+	// Due row
+	dueBox := bracket(efDue, f.due.View(), 20)
+	dueRow := mark(efDue) + " " + t.textMuted.Render("Due   ") + dueBox + "   " + t.textMuted.Render("YYYY-MM-DD [HH:MM] "+glyphDot+" today "+glyphDot+" +3d")
+	lines = append(lines, t.wrapBoxLine(w, dueRow, true, false))
 	lines = append(lines, t.wrapBoxLine(w, "", true, false))
 
 	// Notes header + framed textarea
@@ -506,7 +560,7 @@ func (f *editFormModel) render(t uiTheme, termW, termH int) string {
 func prevEditStatus(status domain.TaskStatus, isNew bool) domain.TaskStatus {
 	list := domain.AllStatuses()
 	if isNew {
-		list = domain.ActiveStatuses()
+		list = domain.NonArchivedStatuses()
 	}
 	for i, c := range list {
 		if c == status && i > 0 {
@@ -519,7 +573,7 @@ func prevEditStatus(status domain.TaskStatus, isNew bool) domain.TaskStatus {
 func nextEditStatus(status domain.TaskStatus, isNew bool) domain.TaskStatus {
 	list := domain.AllStatuses()
 	if isNew {
-		list = domain.ActiveStatuses()
+		list = domain.NonArchivedStatuses()
 	}
 	for i, c := range list {
 		if c == status && i < len(list)-1 {
