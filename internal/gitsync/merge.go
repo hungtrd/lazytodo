@@ -128,14 +128,13 @@ func readSettingsInput(path string) (repository.Settings, error) {
 }
 
 func MergeSettings(base, ours, theirs repository.Settings) repository.Settings {
-	preferTheirs := theirs.UpdatedAt > ours.UpdatedAt
 	return repository.Settings{
-		Vertical:  mergeBoolPtr(base.Vertical, ours.Vertical, theirs.Vertical, preferTheirs),
+		Vertical:  mergeBoolPtr(base.Vertical, ours.Vertical, theirs.Vertical, ours.UpdatedAt, theirs.UpdatedAt),
 		UpdatedAt: max(ours.UpdatedAt, theirs.UpdatedAt),
 	}
 }
 
-func mergeBoolPtr(base, ours, theirs *bool, preferTheirs bool) *bool {
+func mergeBoolPtr(base, ours, theirs *bool, oursStamp, theirsStamp int64) *bool {
 	eq := func(a, b *bool) bool {
 		if a == nil && b == nil {
 			return true
@@ -161,7 +160,14 @@ func mergeBoolPtr(base, ours, theirs *bool, preferTheirs bool) *bool {
 	if eq(theirs, base) {
 		return clone(ours)
 	}
-	if preferTheirs {
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return clone(theirs)
+		}
+		return clone(ours)
+	}
+	// Deterministic commutative tie-break: non-nil > nil, true > false.
+	if theirs != nil && (ours == nil || (*theirs && !*ours)) {
 		return clone(theirs)
 	}
 	return clone(ours)
@@ -208,7 +214,7 @@ func MergeTaskData(base, ours, theirs repository.TaskData) (repository.TaskData,
 				survivors = append(survivors, ourTask.Clone())
 			} else if inBase {
 				survivors = append(survivors, mergeTaskFields(baseTask, ourTask, theirTask))
-			} else if newerThan(theirTask, ourTask) {
+			} else if taskWins(theirTask, ourTask) {
 				survivors = append(survivors, theirTask.Clone())
 			} else {
 				survivors = append(survivors, ourTask.Clone())
@@ -235,17 +241,17 @@ func MergeTaskData(base, ours, theirs repository.TaskData) (repository.TaskData,
 }
 
 func mergeTaskFields(base, ours, theirs domain.Task) domain.Task {
-	preferTheirs := newerThan(theirs, ours)
+	oursStamp, theirsStamp := stamp(ours), stamp(theirs)
 	out := ours.Clone()
 
-	out.Content = mergeScalar(base.Content, ours.Content, theirs.Content, preferTheirs)
-	out.Status = mergeScalar(base.Status, ours.Status, theirs.Status, preferTheirs)
-	out.Space = mergeScalar(base.Space, ours.Space, theirs.Space, preferTheirs)
-	out.IsStarred = mergeScalar(base.IsStarred, ours.IsStarred, theirs.IsStarred, preferTheirs)
-	out.StartedAt = mergeScalar(base.StartedAt, ours.StartedAt, theirs.StartedAt, preferTheirs)
-	out.ArchivedAt = mergeScalar(base.ArchivedAt, ours.ArchivedAt, theirs.ArchivedAt, preferTheirs)
+	out.Content = mergeOrdered(base.Content, ours.Content, theirs.Content, oursStamp, theirsStamp)
+	out.Status = mergeOrdered(base.Status, ours.Status, theirs.Status, oursStamp, theirsStamp)
+	out.Space = mergeOrdered(base.Space, ours.Space, theirs.Space, oursStamp, theirsStamp)
+	out.IsStarred = mergeBool(base.IsStarred, ours.IsStarred, theirs.IsStarred, oursStamp, theirsStamp)
+	out.StartedAt = mergeOrdered(base.StartedAt, ours.StartedAt, theirs.StartedAt, oursStamp, theirsStamp)
+	out.ArchivedAt = mergeOrdered(base.ArchivedAt, ours.ArchivedAt, theirs.ArchivedAt, oursStamp, theirsStamp)
 	out.Tags = mergeTags(base.Tags, ours.Tags, theirs.Tags)
-	out.Notes = mergeNotes(base.Notes, ours.Notes, theirs.Notes, stamp(ours), stamp(theirs))
+	out.Notes = mergeNotes(base.Notes, ours.Notes, theirs.Notes, oursStamp, theirsStamp)
 
 	if out.Status != domain.TaskStatusArchived {
 		out.ArchivedAt = 0
@@ -257,7 +263,14 @@ func mergeTaskFields(base, ours, theirs domain.Task) domain.Task {
 	return out
 }
 
-func mergeScalar[T comparable](base, ours, theirs T, preferTheirs bool) T {
+type ordered interface {
+	~string | ~int | ~int64
+}
+
+// mergeOrdered reconciles a scalar field deterministically and commutatively:
+// single-side changes survive; same-field conflicts pick the newer timestamp,
+// with a lexical/numeric tie-break so Merge(base, A, B) == Merge(base, B, A).
+func mergeOrdered[T ordered](base, ours, theirs T, oursStamp, theirsStamp int64) T {
 	if ours == theirs {
 		return ours
 	}
@@ -267,10 +280,35 @@ func mergeScalar[T comparable](base, ours, theirs T, preferTheirs bool) T {
 	if theirs == base {
 		return ours
 	}
-	if preferTheirs {
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return theirs
+		}
+		return ours
+	}
+	if theirs > ours {
 		return theirs
 	}
 	return ours
+}
+
+func mergeBool(base, ours, theirs bool, oursStamp, theirsStamp int64) bool {
+	if ours == theirs {
+		return ours
+	}
+	if ours == base {
+		return theirs
+	}
+	if theirs == base {
+		return ours
+	}
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return theirs
+		}
+		return ours
+	}
+	return ours || theirs
 }
 
 func mergeTags(base, ours, theirs []string) []string {
@@ -341,7 +379,13 @@ func mergeNotes(base, ours, theirs string, oursStamp, theirsStamp int64) string 
 		}
 		return joinNoteParts(base, first, second)
 	}
-	if theirsStamp > oursStamp {
+	if theirsStamp != oursStamp {
+		if theirsStamp > oursStamp {
+			return theirs
+		}
+		return ours
+	}
+	if theirs > ours {
 		return theirs
 	}
 	return ours
@@ -449,8 +493,18 @@ func uidOf(item domain.Task) string {
 	return domain.DeriveUID(item)
 }
 
-func newerThan(candidate, current domain.Task) bool {
-	return stamp(candidate) > stamp(current)
+// taskWins compares two tasks deterministically when no common ancestor exists.
+func taskWins(candidate, current domain.Task) bool {
+	if stamp(candidate) != stamp(current) {
+		return stamp(candidate) > stamp(current)
+	}
+	if candidate.Content != current.Content {
+		return candidate.Content > current.Content
+	}
+	if candidate.Notes != current.Notes {
+		return candidate.Notes > current.Notes
+	}
+	return candidate.Space > current.Space
 }
 
 func stamp(item domain.Task) int64 {

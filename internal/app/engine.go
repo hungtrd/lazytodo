@@ -95,6 +95,18 @@ func (e *Engine) Syncer() Syncer {
 	return e.syncer
 }
 
+// ResolveHereSpace returns the space bound to cwd (or empty string if unbound).
+func (e *Engine) ResolveHereSpace(cwd string) string {
+	if e.configRepo == nil {
+		return ""
+	}
+	space, err := NewBindingService(e.configRepo).ResolveHere(cwd)
+	if err != nil {
+		return ""
+	}
+	return space
+}
+
 func (e *Engine) Load() (map[domain.TaskStatus][]domain.Task, error) {
 	e.workMu.Lock()
 	defer e.workMu.Unlock()

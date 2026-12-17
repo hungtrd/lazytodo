@@ -230,7 +230,7 @@ func (a *cliApp) newDeleteCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !yes && !confirm(cmd, fmt.Sprintf("Archive task %s (%s)?", item.ID, item.Content)) {
+			if !yes && !confirm(cmd, fmt.Sprintf("Archive task %s (%s)?", item.ID, sanitizeTerminal(item.Content))) {
 				fmt.Fprintln(cmd.OutOrStdout(), "Archive cancelled.")
 				return nil
 			}
@@ -305,7 +305,7 @@ func (a *cliApp) newPurgeCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !yes && !confirm(cmd, fmt.Sprintf("Permanently delete task %s (%s)? This cannot be undone.", item.ID, item.Content)) {
+			if !yes && !confirm(cmd, fmt.Sprintf("Permanently delete task %s (%s)? This cannot be undone.", item.ID, sanitizeTerminal(item.Content))) {
 				fmt.Fprintln(cmd.OutOrStdout(), "Purge cancelled.")
 				return nil
 			}
@@ -624,6 +624,9 @@ func (a *cliApp) newUICommand() *cobra.Command {
 		Short: "Open the interactive terminal UI",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := app.CheckAgentAllowed("ui"); err != nil {
+				return err
+			}
 			space, err := a.resolveSpace(spaceValue, cmd.Flags().Changed("space"), here)
 			if err != nil {
 				return err

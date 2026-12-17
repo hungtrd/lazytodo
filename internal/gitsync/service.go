@@ -235,7 +235,7 @@ func (s *Service) Sync() error {
 		return nil
 	}
 
-	reloaded, err := s.pullUnlocked()
+	reloaded, err := s.pullUnlocked(false)
 	if err != nil {
 		s.fail("pull", err)
 		return err
@@ -253,8 +253,8 @@ func (s *Service) Sync() error {
 	return nil
 }
 
-// Pull brings in remote changes without pushing. Returns whether local files
-// changed on disk.
+// Pull brings in remote changes without pushing. Unlike Sync's opportunistic
+// fetch against a brand-new empty remote, an explicit Pull surfaces fetch errors.
 func (s *Service) Pull() error {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
@@ -266,7 +266,7 @@ func (s *Service) Pull() error {
 		return err
 	}
 
-	reloaded, err := s.pullUnlocked()
+	reloaded, err := s.pullUnlocked(true)
 	if err != nil {
 		return err
 	}
@@ -276,10 +276,13 @@ func (s *Service) Pull() error {
 	return nil
 }
 
-func (s *Service) pullUnlocked() (bool, error) {
+func (s *Service) pullUnlocked(strictFetch bool) (bool, error) {
 	// Fetch is network-only and does not touch the working tree.
 	if err := s.runner.Fetch(s.remote, s.branch); err != nil {
 		s.logf("fetch failed: %v", err)
+		if strictFetch {
+			return false, err
+		}
 		return false, nil
 	}
 

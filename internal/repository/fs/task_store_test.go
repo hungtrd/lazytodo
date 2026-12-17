@@ -75,7 +75,7 @@ func TestTaskStoreRoundTripV5(t *testing.T) {
 }
 
 func TestTaskStoreRejectsUnsupportedSchemaVersions(t *testing.T) {
-	for _, header := range []string{`{"version":4,"next_id":2}`, `{"version":6,"next_id":2}`} {
+	for _, header := range []string{`{"version":0,"next_id":1}`, `{"version":4,"next_id":2}`, `{"version":6,"next_id":2}`} {
 		path := filepath.Join(t.TempDir(), "tasks.jsonl")
 		if err := os.WriteFile(path, []byte(header+"\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -87,6 +87,20 @@ func TestTaskStoreRejectsUnsupportedSchemaVersions(t *testing.T) {
 		if domain.ErrorCodeOf(err) != domain.ErrCodeUnsupportedSchema {
 			t.Fatalf("expected unsupported_schema code, got %q (%v)", domain.ErrorCodeOf(err), err)
 		}
+	}
+}
+
+func TestResolveStorageRootTildeExpansion(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	gotHome, err := ResolveStorageRoot("~")
+	if err != nil || gotHome != filepath.Clean(fakeHome) {
+		t.Fatalf("ResolveStorageRoot(~) = %q, %v; want %q", gotHome, err, fakeHome)
+	}
+	gotSub, err := ResolveStorageRoot("~/tasks-dir")
+	if err != nil || gotSub != filepath.Join(fakeHome, "tasks-dir") {
+		t.Fatalf("ResolveStorageRoot(~/tasks-dir) = %q, %v", gotSub, err)
 	}
 }
 

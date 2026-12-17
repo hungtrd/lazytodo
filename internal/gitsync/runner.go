@@ -43,7 +43,7 @@ func (r *Runner) exec(prefix []string, args []string, network bool) (string, err
 
 	cmd := exec.Command("git", full...)
 	cmd.Dir = r.dir
-	if network {
+	if network && r.auth.Mode == AuthToken {
 		cmd.Env = append(os.Environ(), r.auth.Env()...)
 	} else {
 		cmd.Env = append(stripTokenEnv(os.Environ(), r.auth.TokenEnv), r.auth.LocalEnv()...)

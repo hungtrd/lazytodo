@@ -191,6 +191,7 @@ func TestCLI_AgentModeBlocksDestructiveAndConfigCommands(t *testing.T) {
 		{"bind", "work", t.TempDir(), "--json"},
 		{"unbind", t.TempDir(), "--json"},
 		{"ui", "--json"},
+		{"ui", "--here", "--json"},
 		{"--ui", "--json"},
 	}
 	for _, args := range blocked {

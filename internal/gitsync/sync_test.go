@@ -1,6 +1,7 @@
 package gitsync
 
 import (
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -197,5 +198,13 @@ func TestService_ReloadCallbackAndDirtySeqFlush(t *testing.T) {
 		if strings.Contains(entry, fakeToken) {
 			t.Fatalf("stripTokenEnv left token: %q", entry)
 		}
+	}
+
+	// Deleting remote must make explicit Pull() return an error (Bug #1 regression)
+	if err := os.RemoveAll(bare); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc2.Pull(); err == nil {
+		t.Fatal("expected Pull() to fail when remote repository is unreachable")
 	}
 }

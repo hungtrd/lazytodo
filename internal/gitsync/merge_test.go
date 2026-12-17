@@ -164,4 +164,40 @@ func TestMergeSettings_ThreeWayLWW(t *testing.T) {
 	if got2.Vertical == nil || !*got2.Vertical || got2.UpdatedAt != 50 {
 		t.Fatalf("expected theirs=true @50, got %+v", got2)
 	}
+
+	// Equal timestamps: must be commutative (Bug #2 regression)
+	eqA := MergeSettings(baseNil, repository.Settings{Vertical: &f, UpdatedAt: 60}, repository.Settings{Vertical: &tr, UpdatedAt: 60})
+	eqB := MergeSettings(baseNil, repository.Settings{Vertical: &tr, UpdatedAt: 60}, repository.Settings{Vertical: &f, UpdatedAt: 60})
+	if eqA.Vertical == nil || eqB.Vertical == nil || *eqA.Vertical != *eqB.Vertical {
+		t.Fatalf("MergeSettings tie-break not commutative: %+v vs %+v", eqA, eqB)
+	}
+}
+
+func TestMergeTaskData_EqualTimestampTieBreakIsCommutative(t *testing.T) {
+	base := domain.Task{ID: "1", UID: "u1", Content: "base", Notes: "n0", Space: "work", CreatedAt: 1, UpdatedAt: 1}
+	sideA := base.Clone()
+	sideA.Content = "alpha"
+	sideA.Notes = "completely rewritten A"
+	sideA.Space = "work/a"
+	sideA.UpdatedAt = 50
+
+	sideB := base.Clone()
+	sideB.Content = "beta"
+	sideB.Notes = "completely rewritten B"
+	sideB.Space = "work/b"
+	sideB.UpdatedAt = 50
+
+	ab, err := MergeTaskData(taskData(2, base), taskData(2, sideA), taskData(2, sideB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ba, err := MergeTaskData(taskData(2, base), taskData(2, sideB), taskData(2, sideA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotAB, _ := findByUID(t, ab, "u1")
+	gotBA, _ := findByUID(t, ba, "u1")
+	if !domain.EqualTasks(gotAB, gotBA) {
+		t.Fatalf("equal-timestamp merge not commutative:\nAB=%+v\nBA=%+v", gotAB, gotBA)
+	}
 }

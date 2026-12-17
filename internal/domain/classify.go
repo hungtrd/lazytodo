@@ -18,14 +18,21 @@ const (
 // Empty string is valid and represents an unassigned task.
 func NormalizeSpace(raw string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(raw))
+	if strings.Contains(s, "//") {
+		return "", NewError(
+			ErrCodeInvalidInput,
+			fmt.Sprintf("invalid space %q (consecutive slashes are not allowed)", raw),
+			"Use lowercase letters, digits, '-', '_', and single '/' separators (e.g. work/iam).",
+		)
+	}
 	s = strings.Trim(s, "/")
 	if s == "" {
 		return "", nil
 	}
-	if s == SpaceNone || s == SpaceAll {
+	if first, _, _ := strings.Cut(s, "/"); first == SpaceNone || first == SpaceAll {
 		return "", NewError(
 			ErrCodeInvalidInput,
-			fmt.Sprintf("space name %q is reserved", s),
+			fmt.Sprintf("space name %q uses reserved root %q", s, first),
 			"Choose a different space name (e.g. work, personal, home).",
 		)
 	}
@@ -39,6 +46,13 @@ func NormalizeSpace(raw string) (string, error) {
 // the reserved tokens "none" (unassigned) and "all" (unfiltered).
 func NormalizeSpaceFilter(raw string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(raw))
+	if strings.Contains(s, "//") {
+		return "", NewError(
+			ErrCodeInvalidInput,
+			fmt.Sprintf("invalid space filter %q (consecutive slashes are not allowed)", raw),
+			"Use lowercase letters, digits, '-', '_', and single '/' separators (e.g. work/iam).",
+		)
+	}
 	s = strings.Trim(s, "/")
 	if s == "" || s == SpaceAll {
 		return "", nil

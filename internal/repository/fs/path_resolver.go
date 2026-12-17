@@ -71,7 +71,13 @@ func ResolveStorageRoot(value string) (string, error) {
 	if value == "" {
 		return "", domain.NewError(domain.ErrCodeInvalidInput, "storage root is empty", "")
 	}
-	if value == "~" || strings.HasPrefix(value, "~/") {
+	if value == "~" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home dir: %w", err)
+		}
+		value = home
+	} else if strings.HasPrefix(value, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("resolve home dir: %w", err)

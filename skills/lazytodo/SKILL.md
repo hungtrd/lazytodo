@@ -50,7 +50,7 @@ IDs across machines.
 | `lazytodo create <content> [--space <space> \| --here] [-t <tag,...>] [--notes <text>] [-s todo\|doing\|done] [--star] --json` | Create a task. Aliases: `add`, `new`. `content` is stored verbatim. |
 | `lazytodo list [-s <status>] [--all] [--space <space> \| --here] [-t <tag,...>] [--star] --json` | List tasks. `--space work` matches `work` and `work/*`; `--space none` matches unassigned tasks. Alias: `ls`. |
 | `lazytodo show <id\|uid> --json` | Inspect one task in full, including `uid` and multi-line `notes`. Alias: `detail`. |
-| `lazytodo search <query> [--space <space> \| --here] [-t <tag,...>] [-s <status>] [--all] --json` | Case-insensitive match across `content` and `notes`. |
+| `lazytodo search <query> [--space <space> \| --here] [-t <tag,...>] [-s <status>] [--star] [--all] --json` | Case-insensitive match across `content` and `notes`. |
 | `lazytodo edit <id\|uid> [--content <text>] [-s <status>] [--space <space> \| --here \| --clear-space] [--add-tag <t,...>] [--remove-tag <t,...>] [-t <t,...>] [--notes <text> \| --append-note <text> [--timestamp]] [--star \| --unstar] --json` | Update fields. Prefer `--add-tag`/`--remove-tag` and `--append-note` to avoid overwriting existing metadata. |
 | `lazytodo delete <id\|uid> --yes --json` | Archive a task. Aliases: `del`, `rm`. |
 | `lazytodo restore <id\|uid> [-s todo\|doing\|done] --json` | Restore an archived task (defaults to `todo`). |

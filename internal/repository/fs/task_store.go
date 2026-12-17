@@ -112,18 +112,24 @@ func decodeJSONL(raw []byte) (repository.TaskData, error) {
 		}
 		if !headerSeen {
 			headerSeen = true
-			var header fileHeader
-			if err := json.Unmarshal(text, &header); err == nil && header.Version > 0 {
-				if header.Version != repository.CurrentTaskDataVersion {
-					return repository.TaskData{}, domain.NewError(
-						domain.ErrCodeUnsupportedSchema,
-						fmt.Sprintf("unsupported tasks schema version %d (expected %d)", header.Version, repository.CurrentTaskDataVersion),
-						"lazytodo v2 uses a clean-slate v5 schema and does not migrate older task files.",
-					)
+			var rawHeader map[string]json.RawMessage
+			if err := json.Unmarshal(text, &rawHeader); err == nil {
+				if _, hasVersion := rawHeader["version"]; hasVersion {
+					var header fileHeader
+					if err := json.Unmarshal(text, &header); err != nil {
+						return repository.TaskData{}, domain.WrapError(domain.ErrCodeStorage, "decode tasks header", "", err)
+					}
+					if header.Version != repository.CurrentTaskDataVersion {
+						return repository.TaskData{}, domain.NewError(
+							domain.ErrCodeUnsupportedSchema,
+							fmt.Sprintf("unsupported tasks schema version %d (expected %d)", header.Version, repository.CurrentTaskDataVersion),
+							"lazytodo v2 uses a clean-slate v5 schema and does not migrate older task files.",
+						)
+					}
+					data.Version = header.Version
+					data.NextID = header.NextID
+					continue
 				}
-				data.Version = header.Version
-				data.NextID = header.NextID
-				continue
 			}
 		}
 		var item domain.Task
