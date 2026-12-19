@@ -1,30 +1,23 @@
 # lazytodo
 
-A todo manager with a scriptable Cobra CLI and an optional Bubble Tea TUI. Tasks are organized into Todo, Doing, and Done statuses, with an Archived status for deleted tasks.
+A terminal-first task manager with a scriptable Go CLI (Cobra) and an optional kanban TUI (Bubble Tea). Tasks live in a human-readable JSONL file, organize across hierarchical **Spaces** and **Tags**, support multi-line **Notes** and due dates/times, and sync between machines through a git repository you own.
 
 ## Features
 
-- Create, edit, archive, restore, list, inspect, and search tasks from the CLI
-- One row per task in the table view; long or multi-line content is elided, with `show` for the full text
-- Deleting archives instead of destroying; `purge` is the only permanent removal
-- Git sync: keep tasks in your own git repository and share them across machines
-- Interactive edit form (`lazytodo edit <id>` with no flags)
-- JSON output for scripts and integrations, plus an OpenClaw skill
-- Optional kanban TUI with Todo, Doing, and Done
-- Smooth navigation and editing with vim-like keybindings
-- Star tasks; starred items appear first
-- Toggle Done quickly (and toggle back)
-- Move tasks left/right across columns
-- Sequential task IDs that are easy to type
-- Configurable task storage directory
-- Configurable layout (horizontal or vertical) with on-the-fly toggle and persistence
-- Responsive help shown at the bottom in multiple columns
+- **Scriptable CLI + JSON contract**: every command supports `--json` (structured JSON on `stdout`, structured error envelopes on `stderr`) and permanent `uid` addressing alongside short sequential IDs.
+- **Hierarchical Spaces & cross-cutting Tags**: group tasks by area or project (`home`, `work/iam`, `personal/blog`), attach zero or more `#tags`, and bind directories to Spaces with `lazytodo bind` + `--here`.
+- **Multi-line Notes**: keep short task content verbatim (never parsed for `@space` or `#tag`) and attach unbounded notes with `--notes`, `--append-note [--timestamp]`, or `$EDITOR`.
+- **Workflow statuses**: active board (`todo`, `doing`, `done`), a dedicated `backlog` for tasks saved for later, and reversible `archived` storage (`delete` archives; `purge` is the only permanent removal).
+- **Due dates/times & completion tracking**: optional `due_at` supporting date-only (`YYYY-MM-DD`) or date + hour:minute (`YYYY-MM-DD HH:MM`, plus shortcuts like `today`, `tomorrow 09:00`, `fri`, `+3d`, `+2h`), `--overdue`/`--due-before` filters, and automatic `completed_at` timestamps.
+- **Redesigned Bubble Tea TUI**: horizontal and vertical kanban layouts (`V`), viewport scrolling, Space Switcher (`p`), Live Filter (`/`), Backlog View (`B`), Archive View (`A`), Task Detail (`enter`), Create/Edit modal with `$EDITOR` and Esc discard confirmation, Undo (`u`), Yank (`y`/`Y`), and `NO_COLOR=1` support.
+- **Field-level 3-way Git Sync**: custom git merge drivers for `tasks.jsonl` and `settings.json` so concurrent offline edits to different fields both survive cleanly.
+- **Agent-safe mode**: `LAZYTODO_AGENT_MODE=1` is enforced directly by the binary to block destructive, config, sync setup, binding, and interactive UI commands; includes an OpenClaw skill in `skills/lazytodo/SKILL.md`.
 
 ## Install
 
-Prerequisites: Go 1.24+
+Prerequisites: Go 1.24.2+
 
-- Via go install (if the repo is public):
+- Via `go install`:
 
   ```bash
   go install github.com/hungtrd/lazytodo/cmd/lazytodo@latest
@@ -35,208 +28,248 @@ Prerequisites: Go 1.24+
   ```bash
   git clone https://github.com/hungtrd/lazytodo.git
   cd lazytodo
-  go build -o lazytodo ./cmd/lazytodo
+  make install   # or: make build
   ```
 
 ## CLI
 
 ```bash
-# Show command help
-go run ./cmd/lazytodo
+# Show help
+lazytodo
 
-# Manage tasks
-lazytodo create "Buy milk"
-lazytodo create "Fix login" --status doing --star
-lazytodo edit 1 --content "Buy oat milk" --status done
-lazytodo list --status todo
-lazytodo show 1
-lazytodo search "milk"
+# Create tasks (aliases: add, new)
+lazytodo create "Buy milk" --space home -t errands
+lazytodo create "Fix auth timeout" --space work/iam -t bug,urgent --due "tomorrow 14:30" --notes "Check Redis pool" --star
+lazytodo create "Research Wails desktop wrapper" -s backlog --space personal/lazytodo
 
-# Check the installed version
+# List and search (alias: ls)
+lazytodo list                                 # active tasks: todo, doing, done
+lazytodo list --space work                    # matches work and work/*
+lazytodo list --space none                    # unassigned (inbox) tasks
+lazytodo list -s backlog                      # backlog tasks only
+lazytodo list --all                           # include backlog and archived
+lazytodo list --overdue                       # active overdue tasks
+lazytodo list --due-before +3d                # tasks due within 3 days
+lazytodo search "redis" --space work -t bug   # searches content and notes
+
+# Inspect and edit (address by short ID, full UID, or >=8-char UID prefix)
+lazytodo show 1                               # alias: detail
+lazytodo edit 1 -s doing --add-tag backend --append-note "Reproduced on staging" --timestamp
+lazytodo edit 1 --due "2026-12-25 18:00"
+lazytodo edit 1 --clear-due --remove-tag urgent
+lazytodo edit 1                               # no field flags: opens interactive edit form
+
+# Explore spaces and tags (counts include backlog, exclude archived)
+lazytodo spaces
+lazytodo tags --space work
+
+# Version and shell completion (bash, zsh, fish, powershell)
 lazytodo version
 lazytodo version --verbose
-
-# Shell completion (bash, zsh, fish or powershell)
 lazytodo completion zsh > "${fpath[1]}/_lazytodo"
-
-# Machine-readable output
-lazytodo list --json
-lazytodo show 1 --json
 ```
 
-The table view keeps one row per task: content is cut at the first line break or
-at the width the other columns leave over, and the cut is marked with ` ...`.
-Use `lazytodo show <id>` for the full text, which prints every line. JSON output
-is never truncated.
+### Directory bindings (`--here`)
 
-Run the terminal UI only when requested:
+Bind a project directory (or its git repository root) to a Space locally in `~/.lazytodo/config.json`, then pass `--here` from anywhere inside that directory tree:
 
 ```bash
-lazytodo --ui
-# From source
-go run ./cmd/lazytodo --ui
+lazytodo bind work/iam              # binds current git repo root (or cwd) to work/iam
+lazytodo bind home ~/docs/home      # binds an explicit directory
+lazytodo bindings                   # list configured bindings
+
+lazytodo list --here
+lazytodo create "Add rate limit" --here -t security
+lazytodo ui --here
+
+lazytodo unbind                     # remove binding for current directory
+```
+
+You can also set `LAZYTODO_SPACE` as a default fallback when neither `--space` nor `--here` is passed.
+
+### Due dates and `completed_at`
+
+- `due_at` accepts optional time precision without seconds:
+  - Date-only: `2026-12-25`, `12-25` (current year), `today`, `tomorrow`/`tom`, weekdays (`mon`..`sun`), `+3d`, `+2w`. Expires at `23:59:59` local time.
+  - Date + time: `"2026-12-25 14:30"`, `2026-12-25T14:30`, `"today 18:00"`, `"tomorrow 09:00"`, `"fri 17:00"`, `"+3d 12:00"`, `14:30` (today), `+2h`. Expires right after `HH:MM` local time.
+- `completed_at` (Unix seconds) is set automatically when a task moves into `done`, preserved if that task is later archived, and cleared to `0` if reopened to `backlog`, `todo`, or `doing`.
+
+### Backlog, archive, restore, and purge
+
+`delete` (aliases: `del`, `rm`) archives a task instead of destroying it. Both `backlog` and `archived` tasks are hidden from default `lazytodo list` unless requested with `-s backlog`, `-s archived`, or `--all`.
+
+```bash
+lazytodo delete 1 --yes                # -> archived (reversible)
+lazytodo restore 1                     # -> todo (use -s backlog|doing|done to choose)
+
+lazytodo purge 1 --yes                 # permanent, cannot be undone
+lazytodo purge --all --yes             # permanently remove every archived task
+```
+
+### JSON output
+
+Pass `--json` to any command for machine-readable output. Lists return arrays, single-task commands return one object (never truncated), and errors return a structured JSON object on `stderr` with a non-zero exit code:
+
+```json
+{
+  "id": "3",
+  "uid": "22bf01a328953832",
+  "content": "Fix auth timeout",
+  "notes": "Reproduced on staging",
+  "status": "done",
+  "space": "work/iam",
+  "tags": ["bug", "urgent"],
+  "is_starred": true,
+  "due_at": "2026-12-20 14:30",
+  "started_at": 1786524500,
+  "completed_at": 1786529000,
+  "created_at": 1786524466,
+  "updated_at": 1786524520
+}
+```
+
+```json
+{
+  "error": {
+    "code": "unbound_directory",
+    "message": "directory \"/path/to/repo\" is not bound to any space",
+    "hint": "Run: lazytodo bind <space>"
+  }
+}
 ```
 
 ### Interactive edit
 
-`lazytodo edit <id>` with no field flags opens a small Bubble Tea form for the
-content (multi-line), status and starred flag. Tab moves between fields, Ctrl+S
-saves, Esc cancels.
+Running `lazytodo edit <id|uid>` with no field flags opens the Bubble Tea form directly in the terminal to edit content, space, status, star, tags, due date/time, and multi-line notes (`ctrl+e` opens notes in `$VISUAL`/`$EDITOR`). `tab`/`shift+tab` navigates fields, `ctrl+s` saves, and `esc` prompts before discarding unsaved edits. Outside a terminal (or under `LAZYTODO_AGENT_MODE=1`) it exits immediately with a structured error.
 
-Passing any of `--content`, `--status`, `--star` or `--unstar` keeps the old
-non-interactive behaviour, so scripts and agents are unaffected. Outside a
-terminal the form is refused with an error rather than hanging.
+## Terminal UI
 
-## Archive, restore, purge
-
-`delete` archives a task instead of destroying it:
+Open the interactive kanban TUI only when requested:
 
 ```bash
-lazytodo delete 1 --yes        # -> archived
-lazytodo list                  # archived tasks are hidden here
-lazytodo list --status archived
-lazytodo restore 1             # back to todo (--status doing|done to choose)
-
-lazytodo purge 1 --yes         # permanent, cannot be undone
-lazytodo purge --all --yes     # permanently remove every archived task
+lazytodo ui                    # or: lazytodo --ui
+lazytodo ui --space work/iam   # start filtered to a space
+lazytodo ui --here             # start filtered to the current directory binding
 ```
 
-The TUI never shows archived tasks; `d`/`backspace`/`delete` archives, and
-recovery is done from the CLI.
+The TUI uses ANSI 16 palette colors (adapting automatically to your terminal theme) and degrades cleanly under `NO_COLOR=1` with thick focus borders and bracketed space pills.
+
+### Keybindings
+
+| Group | Key | Action |
+| --- | --- | --- |
+| **Navigation** | `j` / `k`, `↑` / `↓` | Move cursor down / up within a column or list |
+| | `h` / `l`, `←` / `→` | Switch focused column (`Todo` / `Doing` / `Done`) |
+| | `g` / `G` | Jump to top / bottom |
+| | `ctrl+d` / `ctrl+u` | Half-page down / up |
+| **Task actions** | `enter` / `o` | Open task detail overlay (scrollable notes, timestamps, due urgency) |
+| | `n` | New task (prefills active Space; defaults to `backlog` in Backlog View) |
+| | `e` | Edit task (`ctrl+e` opens notes in `$VISUAL`/`$EDITOR`) |
+| | `space` / `x` | Toggle `done` (returns to `todo` if already `done`) |
+| | `H` / `L`, `[` / `]` | Move task left / right across columns |
+| | `s` | Toggle star (starred tasks sort to top) |
+| | `b` | Defer task to `backlog` |
+| | `d` / `backspace` / `delete` | Archive task |
+| | `u` | Undo last archive, move, defer, or promote |
+| | `y` / `Y` | Yank task content / short ID to clipboard |
+| **Spaces & filter** | `p` | Open Space Switcher (`enter` includes sub-spaces, `tab` exact space) |
+| | `/` | Live filter by text (content + notes) and `#tag` |
+| | `esc` | Close overlay, clear active filter, or return to board |
+| **Views & app** | `B` | Toggle Backlog View (`t`/`L` promotes to `todo`, `A` jumps to Archive) |
+| | `A` | Toggle Archive View (`r` restores to `todo`, `R` picks status, `P` purges with confirmation, `B` jumps to Backlog) |
+| | `V` | Toggle horizontal / vertical board layout (persisted to `settings.json`) |
+| | `S` / `ctrl+r` | Trigger git sync now |
+| | `?` | Open keyboard shortcuts modal |
+| | `q` / `ctrl+c` | Quit (board/views only for `q`; never quits while typing in an input) |
 
 ## Git sync
 
-Store tasks in a git repository so they follow you between machines. Every
-change is committed immediately; the push is debounced by a few seconds and
-flushed when the TUI exits or a CLI command finishes.
+Store tasks in a git repository so they follow you across machines. Every write commits immediately; pushes are debounced and flushed when the TUI exits or a CLI command finishes.
 
 ```bash
-# SSH remote: uses your existing SSH agent and keys
+# SSH remote (uses your existing SSH agent and keys)
 lazytodo sync init git@github.com:you/lazytodo-data.git
 
-# HTTPS remote: needs a personal access token in the environment
+# HTTPS remote (reads personal access token from the environment)
 export LAZYTODO_GIT_TOKEN=github_pat_...
 lazytodo sync init https://github.com/you/lazytodo-data.git
 
-lazytodo sync status     # remote, branch, ahead/behind, auth mode
-lazytodo sync now        # commit, merge and push right now
-lazytodo sync disable    # stop syncing; files stay where they are
-lazytodo sync enable     # resume automatic commit and push
+lazytodo sync status     # remote, branch, ahead/behind, dirty state, auth mode
+lazytodo sync pull       # fetch and merge remote changes without pushing
+lazytodo sync now        # commit, merge and push immediately
+lazytodo sync disable    # stop automatic sync (files remain in place)
+lazytodo sync enable     # resume automatic sync
 ```
 
-On another machine, run the same `sync init` against the same URL. Tasks already
-stored locally are moved into the repository, and the repository holds
-`lazytodo/tasks.jsonl` plus a synced `settings.json`.
+Useful `sync init` flags: `--path <dir>` (default `~/.lazytodo/sync`), `--branch <name>` (default `main`), `--remote <name>` (default `origin`), and `--token-user <user>` (use `oauth2` for GitLab). Running `sync init` on a second machine that already has local tasks merges them cleanly instead of failing.
 
-### How conflicts are resolved
+### Field-level 3-way conflict resolution
 
-`sync init` registers a custom git merge driver, so concurrent edits are merged
-per task rather than per line of text:
+`sync init` registers custom git merge drivers for both `lazytodo/tasks.jsonl` and `lazytodo/settings.json`:
 
-- edited on one machine only: that edit wins
-- edited on both: the more recent `updated_at` wins
-- purged on one machine: the removal wins, unless the other machine edited the
-  task in the meantime, in which case the edit is kept
-- the same short id given to two different tasks offline: both are kept and one
-  is renumbered
+- **Disjoint field edits survive**: editing `due_at` on machine A while changing `status` or `space` on machine B preserves both changes.
+- **Tags reconcile add/remove**: concurrent tag additions and removals are computed against the common ancestor.
+- **Dual note appends combine**: appending paragraphs on two machines preserves both paragraphs in chronological order.
+- **Same-field conflicts**: the newer `updated_at` wins, with deterministic commutative tie-breaks.
+- **Edits beat purges**: a task purged on one machine survives if edited on the other.
+- **Short ID collisions**: offline tasks assigned the same short ID are both kept and one is deterministically renumbered (permanent `uid` is preserved).
+- **Settings**: `settings.json` uses 3-way field LWW merging so layout toggles never wedge sync.
 
-Tasks carry a hidden `uid` alongside their short id. The uid is what identifies
-a task during a merge; the short id is only a handle for typing, which is why it
-can be reassigned. Failures never block a task operation: they are recorded in
-`~/.lazytodo/sync.log` and surfaced by `lazytodo sync status`.
+Sync failures never block local task operations; errors are logged to `~/.lazytodo/sync.log` and surfaced in `lazytodo sync status` and the TUI status bar.
 
 ### Personal access tokens
 
-The token is read from `$LAZYTODO_GIT_TOKEN` and nothing else. lazytodo never
-writes it to `config.json`, never embeds it in the remote URL, and never passes
-it on a command line where other processes could read it: it reaches git through
-a credential helper that expands the variable inside the git child process.
+`LAZYTODO_GIT_TOKEN` is read exclusively from the environment. `lazytodo` never writes it to `config.json`, never embeds it in remote URLs, and never passes it on command lines: git receives it via an ephemeral credential helper only for HTTPS network operations.
 
-Give the token the least access that works. On GitHub, create a **fine-grained**
-personal access token, set *Repository access* to **Only select repositories**
-and pick just your data repository, and grant **Contents: Read and write** and
-nothing else. Set an expiry. That way a leaked token can only affect the todo
-repository.
+On GitHub, create a **fine-grained** personal access token scoped to **Only select repositories** (just your data repo) with **Contents: Read and write** and nothing else.
 
-For GitLab, pass `--token-user oauth2` to `sync init`.
+## AI agents & OpenClaw
 
-## Keybindings
-
-- Navigation
-  - j/k: move cursor down/up within a column
-  - h/l: focus previous/next column
-  - g/G: jump to top/bottom in current column
-- Task actions
-  - n: new task
-  - e: edit task
-  - s: star/unstar
-  - space or x: toggle done (moves to Done; if in Done, moves back to Todo)
-  - backspace or delete or d: archive task
-  - [ or \\ : move task one column left
-  - ] or / : move task one column right
-- Layout & app
-  - v: toggle layout (horizontal/vertical) and save to config
-  - esc: cancel input
-  - q or Ctrl+C: quit
-
-## Persistence & Config
-
-- Machine-local config is always stored at `~/.lazytodo/config.json`. It holds the storage root and the git sync settings, and never contains credentials.
-- Tasks default to `~/.lazytodo/tasks.jsonl`.
-- A custom storage root always gets a `lazytodo` subdirectory. For example, `/mnt/data` resolves to `/mnt/data/lazytodo/tasks.jsonl`.
-- Synced preferences (such as the layout) live in `settings.json` beside the tasks file, so they travel with a sync repository.
-- Existing task data is migrated when the storage root changes. Use `--force` only when replacing an existing destination file.
-
-```bash
-lazytodo config get
-lazytodo config get storage-root
-lazytodo config set storage-root /mnt/data
-lazytodo config reset storage-root
-```
-
-### Storage format
-
-Tasks are stored as JSONL (schema version 4): a header line with the schema
-version and id counter, then one task per line, ordered by id.
-
-```
-{"version":4,"next_id":4}
-{"id":"1","uid":"22bf01a328953832","content":"Buy milk","status":"todo","is_starred":false,"created_at":1786524464}
-{"id":"2","uid":"14fb72495d3e10cc","content":"Fix login","status":"doing","is_starred":false,"created_at":1786524466}
-```
-
-One task per line is what makes git diffs small and per-task merges possible.
-
-Older files are migrated automatically on first run. A pre-v4 `tasks.json` is
-converted to `tasks.jsonl`, backed up as `tasks.json.v1.bak`, `.v2.bak` or
-`.v3.bak` depending on the version it came from, and then removed.
-
-## OpenClaw integration
-
-`skills/lazytodo/SKILL.md` teaches the [OpenClaw](https://github.com/openclaw/openclaw)
-assistant to drive this CLI. Install it with:
+`skills/lazytodo/SKILL.md` documents the CLI workflow and JSON contract for coding agents and [OpenClaw](https://github.com/openclaw/openclaw):
 
 ```bash
 ln -s "$(pwd)/skills/lazytodo" ~/.openclaw/skills/lazytodo
 ```
 
-The skill documents the JSON output shape and a set of safety rules: ask before
-purging, never change config or sync settings, never touch the git token.
+Set `LAZYTODO_AGENT_MODE=1` in an agent's environment to enforce a hard safety boundary inside the binary itself. Under agent mode, `purge`, `config set/reset`, `sync init/enable/disable`, `bind`, `unbind`, `ui`/`--ui`, and flagless interactive `edit` fail immediately with error code `agent_mode_forbidden`, while read/create/edit/archive/restore/sync-pull/sync-now remain available.
 
-**lazytodo does not enforce those rules.** If you want a hard boundary, rely on
-the two mechanisms that actually provide one: a fine-grained personal access
-token scoped to only the data repository (see above), and OpenClaw's own
-approval settings for destructive commands.
+## Persistence & Config
 
-## Notes
+- **Config** (machine-local, never synced): `~/.lazytodo/config.json` — holds `storage_root`, directory `bindings`, and non-secret `git` sync configuration.
+- **Task store**: defaults to `~/.lazytodo/tasks.jsonl`. With a custom storage root (or git sync), files live under `<storage-root>/lazytodo/tasks.jsonl` and `<storage-root>/lazytodo/settings.json`.
+- **Settings** (synced alongside tasks): `settings.json` stores portable preferences such as board layout (`vertical`).
 
-- The UI uses Bubble Tea + Lip Gloss and adapts to the terminal's detected color profile.
-- Starred tasks render with a star (★) and are sorted to the top.
-- Status and star colors use the terminal's ANSI palette: Doing is blue, Done is green, and stars are yellow. Color is disabled for non-TTY output and when `NO_COLOR` is set; `CLICOLOR_FORCE=1` forces ANSI output for CLI text commands.
+```bash
+lazytodo config get
+lazytodo config get storage-root
+lazytodo config set storage-root /mnt/data     # migrates tasks.jsonl & settings.json
+lazytodo config reset storage-root
+```
+
+### Storage format (JSONL v5)
+
+Tasks are persisted as clean-slate JSONL schema version 5: a header line with the version and ID counter, followed by one task JSON object per line sorted by ID:
+
+```jsonl
+{"version":5,"next_id":3}
+{"id":"1","uid":"22bf01a328953832","content":"Buy milk","status":"todo","space":"home","tags":["errands"],"is_starred":false,"due_at":"2026-12-20","created_at":1786524464}
+{"id":"2","uid":"14fb72495d3e10cc","content":"Fix auth timeout","notes":"Check Redis pool","status":"doing","space":"work/iam","tags":["bug","urgent"],"is_starred":true,"due_at":"2026-12-18 14:30","started_at":1786524500,"created_at":1786524466,"updated_at":1786524500}
+```
+
+## Environment variables
+
+| Variable | Purpose |
+| --- | --- |
+| `LAZYTODO_DIR` | Override the default `~/.lazytodo` config/data directory |
+| `LAZYTODO_SPACE` | Default Space used when neither `--space` nor `--here` is passed |
+| `LAZYTODO_AGENT_MODE` | Set to `1` to block destructive, config, sync setup, binding, and UI commands |
+| `LAZYTODO_GIT_TOKEN` | Personal access token for HTTPS git sync (environment only) |
+| `VISUAL` / `EDITOR` | External editor launched by `ctrl+e` in the TUI notes editor |
+| `NO_COLOR` / `CLICOLOR_FORCE` | Disable ANSI color or force ANSI color on non-TTY CLI output |
 
 ## Development
 
-`AGENTS.md` has the build and test commands and the rules for working on this repo; it is written for coding agents and works for people too. Architecture, conventions and design decisions are in `docs/` (`docs/architecture.md`, `docs/conventions.md`, `docs/adr/`), domain terms in `GLOSSARY.md`, and planned work in `docs/backlog.md`.
+See `AGENTS.md` for build/test commands and project rules, `docs/architecture.md` and `docs/adr/` for design decisions, `docs/conventions.md` for coding/commit conventions, `GLOSSARY.md` for domain terminology, and `docs/backlog.md` for planned work.
 
 ## License
 
