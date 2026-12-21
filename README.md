@@ -2,6 +2,8 @@
 
 A terminal-first task manager with a scriptable Go CLI (Cobra) and an optional kanban TUI (Bubble Tea). Tasks live in a human-readable JSONL file, organize across hierarchical **Spaces** and **Tags**, support multi-line **Notes** and due dates/times, and sync between machines through a git repository you own.
 
+![lazytodo kanban board TUI](docs/assets/tui-board.png)
+
 ## Features
 
 - **Scriptable CLI + JSON contract**: every command supports `--json` (structured JSON on `stdout`, structured error envelopes on `stderr`) and permanent `uid` addressing alongside short sequential IDs.
@@ -153,6 +155,8 @@ lazytodo ui --here             # start filtered to the current directory binding
 ```
 
 The TUI uses ANSI 16 palette colors (adapting automatically to your terminal theme) and degrades cleanly under `NO_COLOR=1` with thick focus borders and bracketed space pills.
+
+![lazytodo task detail overlay](docs/assets/tui-detail.png)
 
 ### Keybindings
 
