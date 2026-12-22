@@ -31,7 +31,7 @@ A terminal-first task manager with a scriptable Go CLI (Cobra) and an optional k
   brew install hungtrd/tap/lazytodo
   ```
 
-- **Via `go install`** (Go 1.24.2+):
+- **Via `go install`** (Go 1.27.5+):
 
   ```bash
   go install go.hung.rocks/lazytodo@latest
