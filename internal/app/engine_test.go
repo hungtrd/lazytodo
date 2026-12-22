@@ -234,6 +234,20 @@ func TestAgentModeGuard(t *testing.T) {
 	if err == nil || domain.ErrorCodeOf(err) != domain.ErrCodeAgentModeForbidden {
 		t.Fatalf("expected agent_mode_forbidden, got %v", err)
 	}
+
+	eng, _, _ := newTestEngine(t)
+	if _, err := eng.SetStorageRoot("/tmp/x", false); domain.ErrorCodeOf(err) != domain.ErrCodeAgentModeForbidden {
+		t.Fatalf("SetStorageRoot should be blocked in agent mode, got %v", err)
+	}
+	if _, err := eng.ResetStorageRoot(false); domain.ErrorCodeOf(err) != domain.ErrCodeAgentModeForbidden {
+		t.Fatalf("ResetStorageRoot should be blocked in agent mode, got %v", err)
+	}
+	if _, err := eng.SetSyncEnabled(true); domain.ErrorCodeOf(err) != domain.ErrCodeAgentModeForbidden {
+		t.Fatalf("SetSyncEnabled should be blocked in agent mode, got %v", err)
+	}
+	if _, err := eng.InitSync(SyncInitInput{URL: "https://example.com/repo.git"}); domain.ErrorCodeOf(err) != domain.ErrCodeAgentModeForbidden {
+		t.Fatalf("InitSync should be blocked in agent mode, got %v", err)
+	}
 }
 
 func TestConfigService_BlocksChangeWhileSyncEnabledAndCopiesSettings(t *testing.T) {

@@ -279,6 +279,7 @@ func (m Model) renderFooter() string {
 			renderKeyPair(t, "/", "filter"),
 			renderKeyPair(t, "B", "backlog"),
 			renderKeyPair(t, "d", "archive"),
+			renderKeyPair(t, ",", "settings"),
 			renderKeyPair(t, "?", "help"),
 			renderKeyPair(t, "q", "quit"),
 		}

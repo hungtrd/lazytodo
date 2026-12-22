@@ -184,6 +184,7 @@ func (a *cliApp) engine() (*app.Engine, error) {
 		return nil, err
 	}
 	eng := app.NewEngine(repofs.NewTaskStoreAt(path), a.configRepo, repofs.NewSettingsStoreFor(path))
+	eng.SetBuildInfo(currentBuildInfo())
 
 	// Sync trouble must never stop a task operation (ADR 0006).
 	if cfg.Git != nil && cfg.Git.Enabled {

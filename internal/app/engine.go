@@ -69,6 +69,7 @@ type Engine struct {
 	configRepo   repository.ConfigRepository
 	settingsRepo repository.SettingsRepository
 	syncer       Syncer
+	buildInfo    BuildInfo
 	now          func() time.Time
 }
 
@@ -96,6 +97,35 @@ func (e *Engine) Syncer() Syncer {
 	e.workMu.Lock()
 	defer e.workMu.Unlock()
 	return e.syncer
+}
+
+// SetBuildInfo stores resolved version/build metadata for TUI surfaces.
+func (e *Engine) SetBuildInfo(info BuildInfo) {
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	e.buildInfo = info
+}
+
+func (e *Engine) BuildInfo() BuildInfo {
+	e.workMu.Lock()
+	defer e.workMu.Unlock()
+	return e.buildInfo
+}
+
+// ConfigRepo exposes the config repository for Settings/Bindings views.
+func (e *Engine) ConfigRepo() repository.ConfigRepository {
+	return e.configRepo
+}
+
+// TasksFilePath returns the filesystem path of the active tasks.jsonl store, if backed by a file.
+func (e *Engine) TasksFilePath() string {
+	e.workMu.Lock()
+	repo := e.taskRepo
+	e.workMu.Unlock()
+	if pather, ok := repo.(interface{ Path() string }); ok {
+		return pather.Path()
+	}
+	return ""
 }
 
 // ResolveHereSpace returns the space bound to cwd (or empty string if unbound).

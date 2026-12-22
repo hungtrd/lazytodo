@@ -34,6 +34,7 @@ const (
 	overlayEdit
 	overlaySwitcher
 	overlayHelp
+	overlaySettings
 	overlayConfirmPurge
 	overlayRestorePicker
 )
@@ -65,6 +66,16 @@ type toastExpireMsg struct {
 
 type syncDoneMsg struct {
 	err error
+}
+
+type filePollMsg struct{}
+
+const filePollInterval = time.Second
+
+func pollTasksFileCmd() tea.Cmd {
+	return tea.Tick(filePollInterval, func(time.Time) tea.Msg {
+		return filePollMsg{}
+	})
 }
 
 // Model is the root Bubble Tea model for lazytodo v2 TUI.
@@ -102,12 +113,18 @@ type Model struct {
 	detail          detailModel
 	editForm        editFormModel
 	switcher        switcherModel
+	settings        settingsModel
 	helpScroll      int
 	purgeTarget     domain.Task
 	restoreTarget   domain.Task
 	restorePickIdx  int
 	undoStack       []undoEntry
 	syncStatus      gitsync.Status
+	syncHook        func(*gitsync.Service)
+	lastFilePath    string
+	lastFileMod     time.Time
+	lastFileSize    int64
+	lastFileExisted bool
 	toast           toastState
 	toastSeq        int
 	clipboardWriter func(string) error
@@ -152,13 +169,39 @@ func initialModel(svc *app.Engine, initialSpace string, renderer *lipgloss.Rende
 	return m
 }
 
-func (m Model) Init() tea.Cmd { return nil }
+func (m Model) Init() tea.Cmd { return pollTasksFileCmd() }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
+
+	case filePollMsg:
+		nextTick := pollTasksFileCmd()
+		if m.settings.syncBusy || !m.tasksFileChanged() {
+			return m, nextTick
+		}
+		wasDetail := m.overlay == overlayDetail
+		prevDetailID := m.detail.task.ID
+		changed := m.reloadFromStore(true)
+		var cmds []tea.Cmd
+		cmds = append(cmds, nextTick)
+		if m.overlay == overlaySettings && m.settings.subMode == smBrowse {
+			m.settings.refreshLocal(m.svc)
+			if m.settings.tab == settingsTabGit {
+				m.settings.syncStatusLoading = true
+				cmds = append(cmds, fetchSyncStatusCmd(m.svc))
+			}
+		}
+		if wasDetail && m.overlay == overlayNone {
+			cmds = append(cmds, m.setToast(toastRemote, fmt.Sprintf("Task #%s was removed externally", prevDetailID)))
+			return m, tea.Batch(cmds...)
+		}
+		if changed > 0 {
+			cmds = append(cmds, m.setToast(toastRemote, fmt.Sprintf("Reloaded %d external update(s)", changed)))
+		}
+		return m, tea.Batch(cmds...)
 
 	case toastExpireMsg:
 		if msg.seq == m.toast.seq && m.toast.kind != toastError {
@@ -168,18 +211,38 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case syncStatusMsg:
 		m.syncStatus = msg.status
-		if msg.status.State == gitsync.StateError && msg.status.Message != "" {
-			m.setToast(toastError, msg.status.Message+" "+glyphDot+" S retry "+glyphDot+" lazytodo sync status")
+		var cmds []tea.Cmd
+		if m.overlay == overlaySettings && m.settings.tab == settingsTabGit && m.settings.subMode == smBrowse {
+			m.settings.syncSnap.State = msg.status.State
+			m.settings.syncSnap.LastPush = msg.status.LastPush
+			m.settings.syncStatusLoading = true
+			cmds = append(cmds, fetchSyncStatusCmd(m.svc))
 		}
-		return m, nil
+		if msg.status.State == gitsync.StateError && msg.status.Message != "" {
+			m.setToast(toastError, msg.status.Message+" "+glyphDot+" S retry "+glyphDot+" , settings")
+		}
+		return m, tea.Batch(cmds...)
 
 	case storeReloadedMsg:
+		wasDetail := m.overlay == overlayDetail
+		prevDetailID := m.detail.task.ID
 		changed := m.reloadFromStore(true)
-		if changed > 0 {
-			cmd := m.setToast(toastRemote, fmt.Sprintf("Synced %d update(s) from remote", changed))
-			return m, cmd
+		var cmds []tea.Cmd
+		if m.overlay == overlaySettings && m.settings.subMode == smBrowse {
+			m.settings.refreshLocal(m.svc)
+			if m.settings.tab == settingsTabGit {
+				m.settings.syncStatusLoading = true
+				cmds = append(cmds, fetchSyncStatusCmd(m.svc))
+			}
 		}
-		return m, nil
+		if wasDetail && m.overlay == overlayNone {
+			cmds = append(cmds, m.setToast(toastRemote, fmt.Sprintf("Task #%s was removed from remote", prevDetailID)))
+			return m, tea.Batch(cmds...)
+		}
+		if changed > 0 {
+			cmds = append(cmds, m.setToast(toastRemote, fmt.Sprintf("Synced %d update(s) from remote", changed)))
+		}
+		return m, tea.Batch(cmds...)
 
 	case syncDoneMsg:
 		if msg.err != nil {
@@ -188,6 +251,62 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.reloadFromStore(false)
 		return m, m.setToast(toastInfo, "Sync complete")
+
+	case settingsSyncStatusMsg:
+		m.settings.syncStatusLoading = false
+		if msg.err != nil {
+			m.settings.syncSnap.Error = msg.err.Error()
+		} else {
+			m.settings.syncSnap = msg.snap
+		}
+		return m, nil
+
+	case settingsSyncActionMsg:
+		m.settings.syncBusy = false
+		m.settings.syncBusyMsg = ""
+		if msg.err != nil {
+			m.settings.errMsg = msg.err.Error()
+			m.settings.infoMsg = ""
+		} else {
+			m.settings.errMsg = ""
+			switch msg.action {
+			case "init", "enable", "set-storage", "reset-storage":
+				m.attachSyncCallbacks()
+			case "disable":
+				m.syncStatus = gitsync.Status{}
+			}
+			if msg.action != "enable" && msg.action != "disable" {
+				m.reloadFromStore(false)
+				if v, err := m.svc.GetLayoutVertical(); err == nil {
+					m.vertical = v
+				}
+			}
+			switch msg.action {
+			case "init":
+				m.settings.infoMsg = "Connected git sync repository and synced"
+			case "pull":
+				m.settings.infoMsg = "Pull complete"
+			case "enable":
+				m.settings.infoMsg = "Git sync enabled"
+			case "disable":
+				m.settings.infoMsg = "Git sync disabled"
+			case "set-storage":
+				m.settings.infoMsg = "Updated storage root"
+			case "reset-storage":
+				m.settings.infoMsg = "Reset storage root to default"
+			default:
+				m.settings.infoMsg = "Sync complete"
+			}
+		}
+		m.settings.refreshLocal(m.svc)
+		if gs, ok := m.svc.Syncer().(*gitsync.Service); ok && gs != nil {
+			m.syncStatus = gs.Status()
+		}
+		if m.settings.tab == settingsTabGit {
+			m.settings.syncStatusLoading = true
+			return m, fetchSyncStatusCmd(m.svc)
+		}
+		return m, nil
 
 	case editorFinishedMsg:
 		if m.overlay == overlayEdit {
@@ -221,18 +340,33 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m Model) updateOverlay(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.overlay {
 	case overlayHelp:
+		maxSc := helpMaxScroll(m.theme, m.keys, m.width, m.height)
+		step := max(1, (m.height-8)/2)
 		switch msg.String() {
 		case "esc", "?":
 			m.overlay = overlayNone
 			m.helpScroll = 0
+		case ",":
+			m.helpScroll = 0
+			m.settings = newSettingsModel(m.svc)
+			m.overlay = overlaySettings
 		case "j", "down":
-			m.helpScroll++
+			m.helpScroll = min(maxSc, m.helpScroll+1)
 		case "k", "up":
-			if m.helpScroll > 0 {
-				m.helpScroll--
-			}
+			m.helpScroll = max(0, min(maxSc, m.helpScroll)-1)
+		case "ctrl+d", "pgdown":
+			m.helpScroll = min(maxSc, m.helpScroll+step)
+		case "ctrl+u", "pgup":
+			m.helpScroll = max(0, min(maxSc, m.helpScroll)-step)
+		case "g", "home":
+			m.helpScroll = 0
+		case "G", "end":
+			m.helpScroll = maxSc
 		}
 		return m, nil
+
+	case overlaySettings:
+		return m.updateSettingsOverlay(msg)
 
 	case overlaySwitcher:
 		applied, exact, chosen, closed, cmd := m.switcher.update(msg)
@@ -252,14 +386,32 @@ func (m Model) updateOverlay(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "esc":
 			m.overlay = overlayNone
 		case "j", "down":
-			m.detail.scroll++
+			m.detail.scrollBy(1, m.width, m.height)
 		case "k", "up":
-			if m.detail.scroll > 0 {
-				m.detail.scroll--
-			}
+			m.detail.scrollBy(-1, m.width, m.height)
+		case "ctrl+d", "pgdown":
+			m.detail.scrollBy(m.detail.pageStep(m.width, m.height), m.width, m.height)
+		case "ctrl+u", "pgup":
+			m.detail.scrollBy(-m.detail.pageStep(m.width, m.height), m.width, m.height)
+		case "g", "home":
+			m.detail.scrollToTop()
+		case "G", "end":
+			m.detail.scrollToBottom(m.width, m.height)
 		case "e":
 			m.openEditOverlay(m.detail.task, false)
 			return m, textinput.Blink
+		case " ", "x":
+			if m.detail.task.Status != domain.TaskStatusArchived {
+				target := domain.TaskStatusDone
+				if m.detail.task.Status == domain.TaskStatusDone {
+					target = domain.TaskStatusTodo
+				}
+				return m.moveTaskFromDetail(target)
+			}
+		case "b":
+			if m.detail.task.Status != domain.TaskStatusArchived && m.detail.task.Status != domain.TaskStatusBacklog {
+				return m.moveTaskFromDetail(domain.TaskStatusBacklog)
+			}
 		case "s":
 			if err := m.svc.ToggleStar(m.detail.task.UID); err != nil {
 				return m, m.setToast(toastError, err.Error())
@@ -497,12 +649,18 @@ func (m Model) updateBoardView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.view = viewArchive
 		m.reloadFromStore(false)
 		return m, nil
+	case key.Matches(msg, m.keys.Settings):
+		m.settings = newSettingsModel(m.svc)
+		m.overlay = overlaySettings
+		return m, nil
 	case key.Matches(msg, m.keys.ToggleLayout):
 		m.vertical = !m.vertical
 		if err := m.svc.SetLayoutVertical(m.vertical); err != nil {
 			return m, m.setToast(toastError, err.Error())
 		}
 		return m, nil
+	case key.Matches(msg, m.keys.Reload):
+		return m, m.triggerManualReload()
 	case key.Matches(msg, m.keys.SyncNow):
 		return m, m.triggerManualSync()
 	case key.Matches(msg, m.keys.New):
@@ -596,6 +754,12 @@ func (m Model) updateBacklogView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.overlay = overlayHelp
 		m.helpScroll = 0
 		return m, nil
+	case ",":
+		m.settings = newSettingsModel(m.svc)
+		m.overlay = overlaySettings
+		return m, nil
+	case "ctrl+r":
+		return m, m.triggerManualReload()
 	case "j", "down":
 		m.moveBacklogCursor(1)
 	case "k", "up":
@@ -623,7 +787,7 @@ func (m Model) updateBacklogView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterInput.CursorEnd()
 		m.filterInput.Focus()
 		return m, textinput.Blink
-	case "S", "ctrl+r":
+	case "S":
 		return m, m.triggerManualSync()
 	case "n":
 		prefillSpace := ""
@@ -686,6 +850,12 @@ func (m Model) updateArchiveView(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.overlay = overlayHelp
 		m.helpScroll = 0
 		return m, nil
+	case ",":
+		m.settings = newSettingsModel(m.svc)
+		m.overlay = overlaySettings
+		return m, nil
+	case "ctrl+r":
+		return m, m.triggerManualReload()
 	case "j", "down":
 		m.moveArchiveCursor(1)
 	case "k", "up":
@@ -870,15 +1040,355 @@ func (m *Model) yankTask(tk domain.Task, idOnly bool) tea.Cmd {
 	return m.setToast(toastInfo, label)
 }
 
+func (m *Model) triggerManualReload() tea.Cmd {
+	changed := m.reloadFromStore(true)
+	if changed > 0 {
+		return m.setToast(toastInfo, fmt.Sprintf("Reloaded %d update(s)", changed))
+	}
+	return m.setToast(toastInfo, "Reloaded from disk (up to date)")
+}
+
 func (m *Model) triggerManualSync() tea.Cmd {
 	gs, ok := m.svc.Syncer().(*gitsync.Service)
 	if !ok || gs == nil {
 		m.reloadFromStore(false)
-		return m.setToast(toastInfo, "Reloaded local tasks")
+		return m.setToast(toastInfo, "Git sync not enabled · press , to configure")
 	}
 	return func() tea.Msg {
 		return syncDoneMsg{err: gs.Sync()}
 	}
+}
+
+func (m *Model) attachSyncCallbacks() {
+	if m.syncHook == nil {
+		return
+	}
+	if gs, ok := m.svc.Syncer().(*gitsync.Service); ok && gs != nil {
+		m.syncHook(gs)
+	}
+}
+
+func (m *Model) recordTasksFileStat() {
+	path := m.svc.TasksFilePath()
+	m.lastFilePath = path
+	if path == "" {
+		m.lastFileExisted = false
+		return
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		m.lastFileExisted = false
+		m.lastFileMod = time.Time{}
+		m.lastFileSize = 0
+		return
+	}
+	m.lastFileExisted = true
+	m.lastFileMod = info.ModTime()
+	m.lastFileSize = info.Size()
+}
+
+func (m Model) tasksFileChanged() bool {
+	path := m.svc.TasksFilePath()
+	if path == "" {
+		return false
+	}
+	if path != m.lastFilePath {
+		return true
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return m.lastFileExisted
+	}
+	if !m.lastFileExisted {
+		return true
+	}
+	return !info.ModTime().Equal(m.lastFileMod) || info.Size() != m.lastFileSize
+}
+
+func (m Model) updateSettingsOverlay(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	s := &m.settings
+	if s.syncBusy {
+		// Prevent closing the modal mid-sync/init so users cannot mutate tasks
+		// while storage migration is in flight.
+		return m, nil
+	}
+
+	switch s.subMode {
+	case smEditStorageRoot:
+		switch msg.String() {
+		case "esc":
+			s.subMode = smBrowse
+			s.singleInput.Blur()
+			return m, nil
+		case "enter":
+			val := strings.TrimSpace(s.singleInput.Value())
+			s.subMode = smBrowse
+			s.singleInput.Blur()
+			s.errMsg = ""
+			s.infoMsg = ""
+			s.syncBusy = true
+			svc := m.svc
+			if val == "" {
+				s.syncBusyMsg = "Resetting storage root…"
+				return m, func() tea.Msg {
+					_, err := svc.ResetStorageRoot(false)
+					return settingsSyncActionMsg{action: "reset-storage", err: err}
+				}
+			}
+			s.syncBusyMsg = "Updating storage root…"
+			return m, func() tea.Msg {
+				_, err := svc.SetStorageRoot(val, false)
+				return settingsSyncActionMsg{action: "set-storage", err: err}
+			}
+		}
+		var cmd tea.Cmd
+		s.singleInput, cmd = s.singleInput.Update(msg)
+		return m, cmd
+
+	case smBindHere:
+		switch msg.String() {
+		case "esc":
+			s.subMode = smBrowse
+			s.singleInput.Blur()
+			return m, nil
+		case "enter":
+			repo := m.svc.ConfigRepo()
+			if repo == nil {
+				s.errMsg = "config repository unavailable"
+				return m, nil
+			}
+			entry, err := app.NewBindingService(repo).Bind(s.cwd, s.singleInput.Value())
+			if err != nil {
+				s.errMsg = err.Error()
+				return m, nil
+			}
+			s.subMode = smBrowse
+			s.singleInput.Blur()
+			s.errMsg = ""
+			s.infoMsg = fmt.Sprintf("Bound %s → %s", entry.Dir, entry.Space)
+			m.hereSpace = m.svc.ResolveHereSpace("")
+			s.refreshLocal(m.svc)
+			return m, nil
+		}
+		var cmd tea.Cmd
+		s.singleInput, cmd = s.singleInput.Update(msg)
+		return m, cmd
+
+	case smSyncInit:
+		switch msg.String() {
+		case "esc":
+			s.subMode = smBrowse
+			return m, nil
+		case "tab":
+			s.focusSyncInitField(s.initFocus + 1)
+			return m, nil
+		case "shift+tab":
+			s.focusSyncInitField(s.initFocus - 1)
+			return m, nil
+		case "enter", "ctrl+s":
+			if msg.String() == "enter" && s.initFocus < 2 && strings.TrimSpace(s.initURL.Value()) == "" {
+				s.focusSyncInitField(s.initFocus + 1)
+				return m, nil
+			}
+			url := strings.TrimSpace(s.initURL.Value())
+			if url == "" {
+				s.errMsg = "Git URL is required"
+				return m, nil
+			}
+			in := app.SyncInitInput{
+				URL:    url,
+				Branch: strings.TrimSpace(s.initBranch.Value()),
+				Path:   strings.TrimSpace(s.initPath.Value()),
+			}
+			s.subMode = smBrowse
+			s.errMsg = ""
+			s.infoMsg = ""
+			s.syncBusy = true
+			s.syncBusyMsg = "Connecting & syncing repository…"
+			svc := m.svc
+			return m, func() tea.Msg {
+				_, err := svc.InitSync(in)
+				return settingsSyncActionMsg{action: "init", err: err}
+			}
+		}
+		var cmd tea.Cmd
+		switch s.initFocus {
+		case 0:
+			s.initURL, cmd = s.initURL.Update(msg)
+		case 1:
+			s.initBranch, cmd = s.initBranch.Update(msg)
+		case 2:
+			s.initPath, cmd = s.initPath.Update(msg)
+		}
+		return m, cmd
+
+	case smSyncLog:
+		maxSc := s.logMaxScroll(m.width, m.height)
+		step := max(1, (m.height-10)/2)
+		switch msg.String() {
+		case "esc", "l":
+			s.subMode = smBrowse
+		case "j", "down":
+			s.logScroll = min(maxSc, s.logScroll+1)
+		case "k", "up":
+			s.logScroll = max(0, min(maxSc, s.logScroll)-1)
+		case "ctrl+d", "pgdown":
+			s.logScroll = min(maxSc, s.logScroll+step)
+		case "ctrl+u", "pgup":
+			s.logScroll = max(0, min(maxSc, s.logScroll)-step)
+		case "g", "home":
+			s.logScroll = 0
+		case "G", "end":
+			s.logScroll = maxSc
+		case "r":
+			s.refreshLogs(m.svc, m.width, m.height)
+		}
+		return m, nil
+	}
+
+	// Browse mode across the 3 tabs
+	s.errMsg = ""
+	switch msg.String() {
+	case "esc", ",":
+		m.overlay = overlayNone
+		return m, nil
+	case "1":
+		s.tab = settingsTabGeneral
+		s.infoMsg = ""
+		return m, nil
+	case "2":
+		s.tab = settingsTabBindings
+		s.infoMsg = ""
+		return m, nil
+	case "3":
+		s.tab = settingsTabGit
+		s.infoMsg = ""
+		s.refreshLocal(m.svc)
+		s.syncStatusLoading = true
+		return m, fetchSyncStatusCmd(m.svc)
+	case "tab", "right":
+		s.tab = settingsTab((int(s.tab) + 1) % int(settingsTabCount))
+		s.infoMsg = ""
+		if s.tab == settingsTabGit {
+			s.refreshLocal(m.svc)
+			s.syncStatusLoading = true
+			return m, fetchSyncStatusCmd(m.svc)
+		}
+		return m, nil
+	case "shift+tab", "left":
+		s.tab = settingsTab((int(s.tab) - 1 + int(settingsTabCount)) % int(settingsTabCount))
+		s.infoMsg = ""
+		if s.tab == settingsTabGit {
+			s.refreshLocal(m.svc)
+			s.syncStatusLoading = true
+			return m, fetchSyncStatusCmd(m.svc)
+		}
+		return m, nil
+	}
+
+	switch s.tab {
+	case settingsTabGeneral:
+		switch msg.String() {
+		case "v", "V", " ", "enter":
+			m.vertical = !m.vertical
+			if err := m.svc.SetLayoutVertical(m.vertical); err != nil {
+				s.errMsg = err.Error()
+				return m, nil
+			}
+			s.infoMsg = "Saved board layout"
+		case "r":
+			return m, s.openStorageEdit()
+		case "R":
+			s.errMsg = ""
+			s.infoMsg = ""
+			s.syncBusy = true
+			s.syncBusyMsg = "Resetting storage root…"
+			svc := m.svc
+			return m, func() tea.Msg {
+				_, err := svc.ResetStorageRoot(false)
+				return settingsSyncActionMsg{action: "reset-storage", err: err}
+			}
+		}
+
+	case settingsTabBindings:
+		switch msg.String() {
+		case "j", "down":
+			if s.bindCursor < len(s.bindings)-1 {
+				s.bindCursor++
+			}
+		case "k", "up":
+			if s.bindCursor > 0 {
+				s.bindCursor--
+			}
+		case "a", "n":
+			return m, s.openBindHere()
+		case "d", "backspace", "delete":
+			if len(s.bindings) > 0 && s.bindCursor < len(s.bindings) {
+				target := s.bindings[s.bindCursor]
+				if repo := m.svc.ConfigRepo(); repo != nil {
+					if _, err := app.NewBindingService(repo).Unbind(target.Dir); err != nil {
+						s.errMsg = err.Error()
+						return m, nil
+					}
+					m.hereSpace = m.svc.ResolveHereSpace("")
+					s.refreshLocal(m.svc)
+					s.infoMsg = fmt.Sprintf("Unbound %s", target.Dir)
+				}
+			}
+		}
+
+	case settingsTabGit:
+		switch msg.String() {
+		case "i":
+			return m, s.openSyncInit()
+		case "l":
+			s.subMode = smSyncLog
+			s.refreshLogs(m.svc, m.width, m.height)
+		case "t":
+			if !s.syncSnap.Configured {
+				s.errMsg = "Sync is not configured yet · press i to connect"
+				return m, nil
+			}
+			nextEnable := !s.syncSnap.Enabled
+			action := "disable"
+			s.syncBusyMsg = "Disabling git sync…"
+			if nextEnable {
+				action = "enable"
+				s.syncBusyMsg = "Enabling git sync…"
+			}
+			s.errMsg = ""
+			s.infoMsg = ""
+			s.syncBusy = true
+			svc := m.svc
+			return m, func() tea.Msg {
+				_, err := svc.SetSyncEnabled(nextEnable)
+				return settingsSyncActionMsg{action: action, err: err}
+			}
+		case "s":
+			gs, ok := m.svc.Syncer().(*gitsync.Service)
+			if !ok || gs == nil {
+				s.errMsg = "Git sync is disabled or not configured"
+				return m, nil
+			}
+			s.syncBusy = true
+			s.syncBusyMsg = "Syncing with remote…"
+			return m, func() tea.Msg {
+				return settingsSyncActionMsg{action: "sync", err: gs.Sync()}
+			}
+		case "p":
+			gs, ok := m.svc.Syncer().(*gitsync.Service)
+			if !ok || gs == nil {
+				s.errMsg = "Git sync is disabled or not configured"
+				return m, nil
+			}
+			s.syncBusy = true
+			s.syncBusyMsg = "Pulling from remote…"
+			return m, func() tea.Msg {
+				return settingsSyncActionMsg{action: "pull", err: gs.Pull()}
+			}
+		}
+	}
+	return m, nil
 }
 
 func (m *Model) setToast(kind toastKind, message string) tea.Cmd {
@@ -904,6 +1414,10 @@ func (m *Model) reloadFromStore(countDiff bool) int {
 		}
 	}
 
+	// Record file stat BEFORE Load() to prevent TOCTOU missed updates if a
+	// concurrent CLI/agent writes to tasks.jsonl while Load() is reading.
+	m.recordTasksFileStat()
+
 	loaded, err := m.svc.Load()
 	if err != nil {
 		m.setToast(toastError, err.Error())
@@ -921,15 +1435,32 @@ func (m *Model) reloadFromStore(countDiff bool) int {
 	m.archivedTasks = arch
 	m.recomputeFiltered()
 
+	curUIDs := map[string]domain.Task{}
+	for _, st := range domain.AllStatuses() {
+		for _, tk := range loaded[st] {
+			curUIDs[tk.UID] = tk
+		}
+	}
+	if m.overlay == overlayDetail {
+		if fresh, ok := curUIDs[m.detail.task.UID]; ok {
+			m.detail.task = fresh
+		} else {
+			m.overlay = overlayNone
+		}
+	}
+
 	if !countDiff {
 		return 0
 	}
 	changes := 0
-	for _, st := range domain.AllStatuses() {
-		for _, tk := range loaded[st] {
-			if old, ok := prevUIDs[tk.UID]; !ok || !domain.EqualTasks(old, tk) {
-				changes++
-			}
+	for uid, tk := range curUIDs {
+		if old, ok := prevUIDs[uid]; !ok || !domain.EqualTasks(old, tk) {
+			changes++
+		}
+	}
+	for uid := range prevUIDs {
+		if _, ok := curUIDs[uid]; !ok {
+			changes++
 		}
 	}
 	return changes
@@ -1323,7 +1854,9 @@ func (m Model) View() string {
 		}
 		return composited
 	case overlayHelp:
-		modal = renderHelpModal(m.theme, m.keys, m.helpScroll, m.width, m.height)
+		modal = renderHelpModal(m.theme, m.keys, m.svc.BuildInfo(), m.helpScroll, m.width, m.height)
+	case overlaySettings:
+		modal = m.settings.render(m.theme, m.svc.BuildInfo(), m.vertical, m.width, m.height)
 	case overlayConfirmPurge:
 		modal = renderConfirmPurgeModal(m.theme, m.purgeTarget, m.width)
 	case overlayRestorePicker:
@@ -1348,6 +1881,21 @@ func parseLiveFilter(raw string) (query string, tags []string) {
 	return strings.ToLower(strings.Join(textParts, " ")), tags
 }
 
+func makeProgramSyncHook(p *tea.Program) func(*gitsync.Service) {
+	return func(gs *gitsync.Service) {
+		if gs == nil {
+			return
+		}
+		// Dispatch p.Send asynchronously so status/reload callbacks invoked
+		// synchronously from Update() -> Engine -> NotifyChangedLocked never
+		// deadlock on Bubble Tea's unbuffered msgs channel.
+		gs.SetCallbacks(
+			func(st gitsync.Status) { go p.Send(syncStatusMsg{status: st}) },
+			func() { go p.Send(storeReloadedMsg{}) },
+		)
+	}
+}
+
 // Run launches the full-screen Bubble Tea v2 TUI, wiring live sync status and
 // remote-merge reload callbacks.
 func Run(svc *app.Engine, initialSpace string) error {
@@ -1362,17 +1910,23 @@ func Run(svc *app.Engine, initialSpace string) error {
 	selBg := detectSelectionBg(out)
 	m := initialModel(svc, initialSpace, renderer, selBg)
 
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(os.Stdout))
+	var p *tea.Program
+	hookSync := func(gs *gitsync.Service) {
+		makeProgramSyncHook(p)(gs)
+	}
+	m.syncHook = hookSync
+	p = tea.NewProgram(m, tea.WithAltScreen(), tea.WithOutput(os.Stdout))
 
 	// Hook live sync callbacks so background debounced pushes & merges update
 	// the board and header badge in real time (Artboards 13 & 14).
 	if gs, ok := svc.Syncer().(*gitsync.Service); ok && gs != nil {
-		gs.SetCallbacks(
-			func(st gitsync.Status) { p.Send(syncStatusMsg{status: st}) },
-			func() { p.Send(storeReloadedMsg{}) },
-		)
-		defer gs.SetCallbacks(nil, nil)
+		hookSync(gs)
 	}
+	defer func() {
+		if gs, ok := svc.Syncer().(*gitsync.Service); ok && gs != nil {
+			gs.SetCallbacks(nil, nil)
+		}
+	}()
 
 	_, err := p.Run()
 

@@ -2,15 +2,12 @@ package cli
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"go.hung.rocks/lazytodo/internal/app"
 	"go.hung.rocks/lazytodo/internal/domain"
 	"go.hung.rocks/lazytodo/internal/gitsync"
-	"go.hung.rocks/lazytodo/internal/repository"
-	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
 )
 
 func (a *cliApp) newSyncCommand() *cobra.Command {
@@ -45,95 +42,25 @@ func (a *cliApp) newSyncInitCommand() *cobra.Command {
 			if err := app.CheckAgentAllowed("sync init"); err != nil {
 				return err
 			}
-			url := strings.TrimSpace(args[0])
-			if url == "" {
-				return domain.NewError(domain.ErrCodeInvalidInput, "git URL is empty", "")
-			}
-			if !gitsync.Available() {
-				return domain.NewError(domain.ErrCodeSync, "git is not installed or not on PATH", "")
-			}
-
-			cfg, err := a.configRepo.Load()
+			eng, err := a.engine()
 			if err != nil {
 				return err
 			}
-			oldTasksPath, err := repofs.TasksFilePath(cfg)
-			if err != nil {
-				return err
-			}
-
-			gitCfg := repository.GitSync{
-				Enabled:   true,
-				AutoPush:  true,
-				Remote:    remote,
+			res, err := eng.InitSync(app.SyncInitInput{
+				URL:       strings.TrimSpace(args[0]),
+				Path:      path,
 				Branch:    branch,
+				Remote:    remote,
 				TokenUser: tokenUser,
-			}
-			auth := gitsync.NewAuth(gitCfg, url)
-			if err := auth.Check(); err != nil {
-				return domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)
-			}
-
-			root, err := resolveSyncPath(path)
+			})
 			if err != nil {
 				return err
-			}
-			runner := gitsync.NewRunner(root, auth)
-			if err := gitsync.PrepareRepo(runner, url, branch, remote); err != nil {
-				return err
-			}
-			if err := gitsync.EnsureMergeAttribute(root); err != nil {
-				return err
-			}
-			if err := gitsync.RegisterMergeDriver(runner); err != nil {
-				return err
-			}
-
-			next := cfg
-			next.StorageRoot = root
-			next.Git = &gitCfg
-			newTasksPath, err := repofs.TasksFilePath(next)
-			if err != nil {
-				return err
-			}
-
-			// Merge any pre-existing local tasks into the cloned repo instead of
-			// failing with "already exists" (fixes audit bug #3).
-			mergedLocal, err := gitsync.MergeExistingTasksFile(oldTasksPath, newTasksPath)
-			if err != nil {
-				return err
-			}
-			oldSettingsPath := repofs.SettingsFilePath(oldTasksPath)
-			newSettingsPath := repofs.SettingsFilePath(newTasksPath)
-			copiedSettings, _ := repofs.CopyFile(oldSettingsPath, newSettingsPath, false)
-
-			if err := a.configRepo.Save(next); err != nil {
-				return err
-			}
-			if mergedLocal && oldTasksPath != newTasksPath {
-				_ = repofs.RemoveFile(oldTasksPath)
-			}
-			if copiedSettings && oldSettingsPath != newSettingsPath {
-				_ = repofs.RemoveFile(oldSettingsPath)
-			}
-
-			syncer, err := a.syncer(next)
-			if err != nil {
-				return err
-			}
-			if err := syncer.Sync(); err != nil {
-				return domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)
 			}
 			if a.jsonOutput {
-				return writeJSON(cmd.OutOrStdout(), map[string]string{
-					"storage_root": root,
-					"remote":       syncer.Remote(),
-					"branch":       syncer.Branch(),
-					"auth":         auth.Describe(),
-				})
+				return writeJSON(cmd.OutOrStdout(), res)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Syncing tasks with %s (%s/%s).\nStorage root: %s\nAuth: %s\n",
-				url, syncer.Remote(), syncer.Branch(), root, auth.Describe())
+				strings.TrimSpace(args[0]), res.Remote, res.Branch, res.StorageRoot, res.Auth)
 			return nil
 		},
 	}
@@ -301,15 +228,4 @@ func newSyncMergeSettingsCommand() *cobra.Command {
 			return gitsync.MergeSettingsFiles(args[0], args[1], args[2])
 		},
 	}
-}
-
-func resolveSyncPath(path string) (string, error) {
-	if strings.TrimSpace(path) != "" {
-		return repofs.ResolveStorageRoot(path)
-	}
-	configPath, err := repofs.ConfigFilePath()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(filepath.Dir(configPath), "sync"), nil
 }

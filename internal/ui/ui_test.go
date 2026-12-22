@@ -2,9 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -63,6 +67,16 @@ func pressKeys(m Model, keys ...string) (Model, tea.Cmd) {
 			msg = tea.KeyMsg{Type: tea.KeyCtrlN}
 		case "ctrl+p":
 			msg = tea.KeyMsg{Type: tea.KeyCtrlP}
+		case "ctrl+r":
+			msg = tea.KeyMsg{Type: tea.KeyCtrlR}
+		case "ctrl+d":
+			msg = tea.KeyMsg{Type: tea.KeyCtrlD}
+		case "ctrl+u":
+			msg = tea.KeyMsg{Type: tea.KeyCtrlU}
+		case "pgdown":
+			msg = tea.KeyMsg{Type: tea.KeyPgDown}
+		case "pgup":
+			msg = tea.KeyMsg{Type: tea.KeyPgUp}
 		case " ":
 			msg = tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
 		case "left":
@@ -339,11 +353,12 @@ func TestUI_StatesNoColorHelpAndTooSmall(t *testing.T) {
 		t.Fatalf("unexpected too-small fallback:\n%s", smallView)
 	}
 
-	// 3. Help modal (wide 2-col and narrow 1-col)
+	// 3. Help modal (wide 2-col and narrow 1-col) displays version/build info
+	eng.SetBuildInfo(app.BuildInfo{Version: "v2.1.0", Commit: "abc1234", Platform: "darwin/arm64"})
 	m.width, m.height = 120, 30
 	m, _ = pressKeys(m, "?")
 	helpView := ansi.Strip(m.View())
-	if !strings.Contains(helpView, "Keyboard shortcuts") || !strings.Contains(helpView, "from keymap.go") {
+	if !strings.Contains(helpView, "Keyboard shortcuts") || !strings.Contains(helpView, "lazytodo v2.1.0 (abc1234)") {
 		t.Fatalf("unexpected help modal:\n%s", helpView)
 	}
 	m, _ = pressKeys(m, "esc")
@@ -674,5 +689,455 @@ func TestUI_QARegressionsDetailEditFormBacklogAndNarrow(t *testing.T) {
 	emptyBoard := ansi.Strip(m.View())
 	if !strings.Contains(emptyBoard, "open backlog (1)") || !strings.Contains(emptyBoard, "B backlog") {
 		t.Fatalf("expected backlog guidance on board when only backlog tasks exist:\n%s", emptyBoard)
+	}
+}
+
+func TestUI_AutoReloadOnExternalDiskChangeAndCtrlR(t *testing.T) {
+	m, eng, tasksPath := newTestModel(t, false)
+	t1, _ := eng.Create(app.CreateInput{Content: "Original", Status: domain.TaskStatusTodo})
+	m.reloadFromStore(false)
+
+	// Open detail on t1, then simulate an external CLI updating t1 and adding t2
+	m, _ = pressKeys(m, "enter")
+	if m.overlay != overlayDetail {
+		t.Fatalf("expected overlayDetail, got %v", m.overlay)
+	}
+
+	store := repofs.NewTaskStoreAt(tasksPath)
+	disk, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk.Tasks[domain.TaskStatusTodo][0].Content = "Updated by CLI"
+	disk.Tasks[domain.TaskStatusTodo][0].UpdatedAt = time.Now().Unix()
+	disk.Tasks[domain.TaskStatusTodo] = append(disk.Tasks[domain.TaskStatusTodo], domain.Task{
+		ID: "2", UID: "external-cli-uid", Content: "Added by agent", Status: domain.TaskStatusTodo, CreatedAt: time.Now().Unix(),
+	})
+	disk.NextID = 3
+	if err := store.Save(disk); err != nil {
+		t.Fatal(err)
+	}
+	// Bump mtime explicitly so fast filesystems with 1s granularity still differ.
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(tasksPath, future, future)
+
+	next, _ := m.Update(filePollMsg{})
+	m = next.(Model)
+	if m.totalActiveCount() != 2 {
+		t.Fatalf("expected auto-reload to load 2 tasks, got %d", m.totalActiveCount())
+	}
+	if m.detail.task.Content != "Updated by CLI" {
+		t.Fatalf("open detail overlay did not refresh on external update: got %q", m.detail.task.Content)
+	}
+	if !strings.Contains(m.toast.message, "Reloaded 2 external update") {
+		t.Fatalf("expected external reload toast, got %+v", m.toast)
+	}
+
+	// Verify ctrl+r reloads cleanly even without git sync
+	m, _ = pressKeys(m, "esc", "ctrl+r")
+	if !strings.Contains(m.toast.message, "Reloaded") {
+		t.Fatalf("expected ctrl+r reload toast, got %+v", m.toast)
+	}
+	_ = t1
+}
+
+func TestUI_DetailAndHelpScrollClampingAndFastKeys(t *testing.T) {
+	m, eng, _ := newTestModel(t, false)
+	var noteLines []string
+	for i := 1; i <= 40; i++ {
+		noteLines = append(noteLines, fmt.Sprintf("Detail note line %02d", i))
+	}
+	tk, _ := eng.Create(app.CreateInput{
+		Content: "Long note task",
+		Notes:   strings.Join(noteLines, "\n"),
+		Status:  domain.TaskStatusTodo,
+	})
+	m.reloadFromStore(false)
+	m.width, m.height = 90, 24
+
+	// Open Detail and overshoot down with 60 'j' presses
+	m, _ = pressKeys(m, "enter")
+	for range 60 {
+		m, _ = pressKeys(m, "j")
+	}
+	_, _, _, _, maxSc, _, _, _ := m.detail.metrics(m.width, m.height)
+	if maxSc <= 0 {
+		t.Fatalf("expected positive maxScroll for 40-line notes, got %d", maxSc)
+	}
+	if m.detail.scroll != maxSc {
+		t.Fatalf("detail.scroll must clamp to maxScroll=%d, got %d", maxSc, m.detail.scroll)
+	}
+	// Single 'k' must immediately move up by 1 (not stuck in overscrolled state!)
+	m, _ = pressKeys(m, "k")
+	if m.detail.scroll != maxSc-1 {
+		t.Fatalf("expected single k to scroll to %d, got %d", maxSc-1, m.detail.scroll)
+	}
+	// g -> top, G -> bottom, ctrl+u -> up by pageStep, ctrl+d -> down
+	m, _ = pressKeys(m, "g")
+	if m.detail.scroll != 0 {
+		t.Fatalf("g should jump to top, got %d", m.detail.scroll)
+	}
+	m, _ = pressKeys(m, "G")
+	if m.detail.scroll != maxSc {
+		t.Fatalf("G should jump to bottom %d, got %d", maxSc, m.detail.scroll)
+	}
+	m, _ = pressKeys(m, "ctrl+u")
+	if m.detail.scroll >= maxSc {
+		t.Fatalf("ctrl+u should scroll up from bottom, got %d", m.detail.scroll)
+	}
+	// Toggle done directly from Detail via space, then defer to backlog via b
+	m, _ = pressKeys(m, " ")
+	got, _ := eng.Get(tk.UID)
+	if got.Status != domain.TaskStatusDone || m.detail.task.Status != domain.TaskStatusDone {
+		t.Fatalf("space in Detail should mark task Done, got %v / %v", got.Status, m.detail.task.Status)
+	}
+	m, _ = pressKeys(m, "b")
+	got, _ = eng.Get(tk.UID)
+	if got.Status != domain.TaskStatusBacklog || m.detail.task.Status != domain.TaskStatusBacklog {
+		t.Fatalf("b in Detail should defer task to Backlog, got %v / %v", got.Status, m.detail.task.Status)
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// Narrow Help modal scroll clamping
+	m.width, m.height = 80, 18
+	m, _ = pressKeys(m, "?")
+	for range 50 {
+		m, _ = pressKeys(m, "j")
+	}
+	hMax := helpMaxScroll(m.theme, m.keys, m.width, m.height)
+	if m.helpScroll != hMax {
+		t.Fatalf("helpScroll must clamp to %d, got %d", hMax, m.helpScroll)
+	}
+	m, _ = pressKeys(m, "g")
+	if m.helpScroll != 0 {
+		t.Fatalf("g in Help should return to 0, got %d", m.helpScroll)
+	}
+}
+
+func TestUI_SettingsGeneralBindingsAndGitSync(t *testing.T) {
+	baseDir := t.TempDir()
+	t.Setenv("LAZYTODO_DIR", baseDir)
+	m, eng, _ := newTestModel(t, false)
+	eng.SetBuildInfo(app.BuildInfo{Version: "v2.0.0", Commit: "deadbee", Go: "go1.24.2", Platform: "darwin/arm64"})
+	_, _ = eng.Create(app.CreateInput{Content: "Sync me", Status: domain.TaskStatusTodo})
+	m.reloadFromStore(false)
+
+	// 1. Open Settings via ',' -> General tab shows version & toggles layout via 'v'
+	m, _ = pressKeys(m, ",")
+	if m.overlay != overlaySettings || m.settings.tab != settingsTabGeneral {
+		t.Fatalf("expected Settings General tab, got overlay=%v tab=%v", m.overlay, m.settings.tab)
+	}
+	genView := ansi.Strip(m.View())
+	for _, want := range []string{"Settings & Git Sync", "v2.0.0 (deadbee)", "Horizontal"} {
+		if !strings.Contains(genView, want) {
+			t.Fatalf("missing %q in General tab:\n%s", want, genView)
+		}
+	}
+	m, _ = pressKeys(m, "v")
+	if !m.vertical {
+		t.Fatal("pressing v in General settings should toggle vertical layout")
+	}
+
+	// 2. Switch to Bindings tab via '2', bind cwd -> work/iam, then unbind via 'd'
+	m, _ = pressKeys(m, "2")
+	if m.settings.tab != settingsTabBindings {
+		t.Fatalf("expected Bindings tab, got %v", m.settings.tab)
+	}
+	m, _ = pressKeys(m, "a")
+	m.settings.singleInput.SetValue("work/iam")
+	m, _ = pressKeys(m, "enter")
+	if len(m.settings.bindings) != 1 || m.settings.bindings[0].Space != "work/iam" {
+		t.Fatalf("expected 1 binding to work/iam, got %+v (err=%q)", m.settings.bindings, m.settings.errMsg)
+	}
+	m, _ = pressKeys(m, "d")
+	if len(m.settings.bindings) != 0 {
+		t.Fatalf("expected binding removed after 'd', got %+v", m.settings.bindings)
+	}
+
+	// 3. Switch to Git Sync tab via '3' -> must fetch git status asynchronously via Cmd
+	var cmd tea.Cmd
+	m, cmd = pressKeys(m, "3")
+	if m.settings.tab != settingsTabGit {
+		t.Fatalf("expected Git Sync tab, got %v", m.settings.tab)
+	}
+	if cmd == nil {
+		t.Fatal("expected async fetchSyncStatusCmd when entering Git Sync tab")
+	}
+	next, _ := m.Update(cmd())
+	m = next.(Model)
+	if _, err := exec.LookPath("git"); err == nil {
+		bareRepo := filepath.Join(t.TempDir(), "remote.git")
+		if out, err := exec.Command("git", "init", "--bare", bareRepo).CombinedOutput(); err != nil {
+			t.Fatalf("git init --bare: %v (%s)", err, out)
+		}
+		syncDir := filepath.Join(t.TempDir(), "sync-local")
+		m, _ = pressKeys(m, "i")
+		if m.settings.subMode != smSyncInit {
+			t.Fatalf("expected smSyncInit, got %v", m.settings.subMode)
+		}
+		m.settings.initURL.SetValue(bareRepo)
+		m.settings.initBranch.SetValue("main")
+		m.settings.initPath.SetValue(syncDir)
+		m, cmd = pressKeys(m, "ctrl+s")
+		if cmd == nil {
+			t.Fatal("expected async sync init cmd")
+		}
+		if !m.settings.syncBusy {
+			t.Fatal("expected syncBusy=true while init is in flight")
+		}
+		// Esc must be blocked while init is running
+		m, _ = pressKeys(m, "esc")
+		if m.overlay != overlaySettings {
+			t.Fatalf("esc must not close settings while syncBusy, got overlay=%v", m.overlay)
+		}
+		resMsg := cmd()
+		next, statusCmd := m.Update(resMsg)
+		m = next.(Model)
+		if statusCmd != nil {
+			next, _ = m.Update(statusCmd())
+			m = next.(Model)
+		}
+		if m.settings.errMsg != "" || !m.settings.syncSnap.Enabled {
+			t.Fatalf("git sync init failed: err=%q snap=%+v", m.settings.errMsg, m.settings.syncSnap)
+		}
+		// Toggle disable and re-enable via 't' (must run asynchronously under syncBusy)
+		m, cmd = pressKeys(m, "t")
+		if cmd == nil || !m.settings.syncBusy {
+			t.Fatalf("expected async cmd + syncBusy when toggling sync off, cmd=%v busy=%v", cmd != nil, m.settings.syncBusy)
+		}
+		next, statusCmd = m.Update(cmd())
+		m = next.(Model)
+		if statusCmd != nil {
+			next, _ = m.Update(statusCmd())
+			m = next.(Model)
+		}
+		if m.settings.syncSnap.Enabled {
+			t.Fatal("expected sync disabled after pressing t")
+		}
+		m, cmd = pressKeys(m, "t")
+		if cmd == nil || !m.settings.syncBusy {
+			t.Fatalf("expected async cmd + syncBusy when toggling sync on, cmd=%v busy=%v", cmd != nil, m.settings.syncBusy)
+		}
+		next, statusCmd = m.Update(cmd())
+		m = next.(Model)
+		if statusCmd != nil {
+			next, _ = m.Update(statusCmd())
+			m = next.(Model)
+		}
+		if !m.settings.syncSnap.Enabled {
+			t.Fatal("expected sync re-enabled after pressing t")
+		}
+		// Open sync.log viewer via 'l' and close via 'esc'
+		m, _ = pressKeys(m, "l")
+		if m.settings.subMode != smSyncLog {
+			t.Fatalf("expected smSyncLog after pressing l, got %v", m.settings.subMode)
+		}
+		logView := ansi.Strip(m.View())
+		if !strings.Contains(logView, "sync.log") {
+			t.Fatalf("expected sync.log title in viewer:\n%s", logView)
+		}
+		m, _ = pressKeys(m, "esc")
+		if m.settings.subMode != smBrowse {
+			t.Fatalf("esc in sync.log should return to Git tab, got %v", m.settings.subMode)
+		}
+	}
+	m, _ = pressKeys(m, "esc")
+	if m.overlay != overlayNone {
+		t.Fatalf("esc should close settings overlay, got %v", m.overlay)
+	}
+}
+
+func TestUI_GitSyncMutationDoesNotDeadlockProgram(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	baseDir := t.TempDir()
+	t.Setenv("LAZYTODO_DIR", baseDir)
+	bareRepo := filepath.Join(t.TempDir(), "remote.git")
+	if out, err := exec.Command("git", "init", "--bare", bareRepo).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v (%s)", err, out)
+	}
+
+	tasksPath := filepath.Join(baseDir, "tasks.jsonl")
+	cfgRepo := &memConfigRepo{}
+	eng := app.NewEngine(repofs.NewTaskStoreAt(tasksPath), cfgRepo, repofs.NewSettingsStoreFor(tasksPath))
+	if _, err := eng.Create(app.CreateInput{Content: "Star me without hanging", Status: domain.TaskStatusTodo}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.InitSync(app.SyncInitInput{
+		URL:    bareRepo,
+		Branch: "main",
+		Path:   filepath.Join(t.TempDir(), "sync"),
+	}); err != nil {
+		t.Fatalf("InitSync: %v", err)
+	}
+
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+
+	renderer := lipgloss.NewRenderer(nil)
+	renderer.SetColorProfile(termenv.Ascii)
+	m := initialModel(eng, "", renderer, lipgloss.Color("#2a2d3e"))
+	var p *tea.Program
+	m.syncHook = func(gs *gitsync.Service) { makeProgramSyncHook(p)(gs) }
+	p = tea.NewProgram(m, tea.WithInput(pr), tea.WithOutput(io.Discard))
+	if gs, ok := eng.Syncer().(*gitsync.Service); ok && gs != nil {
+		makeProgramSyncHook(p)(gs)
+		defer gs.Stop()
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.Run()
+		done <- err
+	}()
+
+	// Send 's' (star task, triggering persistLocked -> NotifyChangedLocked -> onStatusChange -> p.Send)
+	// followed by 'q' (quit). Previously this deadlocked forever on Bubble Tea's unbuffered msgs channel.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_, _ = pw.Write([]byte("s"))
+		time.Sleep(80 * time.Millisecond)
+		_, _ = pw.Write([]byte("q"))
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("program returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		p.Kill()
+		t.Fatal("TUI deadlocked during task mutation with git sync enabled")
+	}
+
+	tasks, err := eng.List(domain.TaskFilter{})
+	if err != nil || len(tasks) != 1 || !tasks[0].IsStarred {
+		t.Fatalf("expected task to be starred after pressing 's', got %+v (%v)", tasks, err)
+	}
+}
+
+func TestUI_AuditRegressionsExternalPurgeScrollResizeAndNarrow(t *testing.T) {
+	baseDir := t.TempDir()
+	t.Setenv("LAZYTODO_DIR", baseDir)
+	m, eng, tasksPath := newTestModel(t, false)
+	eng.SetBuildInfo(app.BuildInfo{
+		Version:  "v2.1.0",
+		Commit:   "1234567",
+		Built:    "2026-12-22T10:00:00Z",
+		Go:       "go1.24.2",
+		Platform: "darwin/arm64",
+	})
+
+	// 1. External purge while Detail overlay is open closes Detail cleanly.
+	var noteLines []string
+	for i := 1; i <= 35; i++ {
+		noteLines = append(noteLines, fmt.Sprintf("Long note line %02d", i))
+	}
+	tk, _ := eng.Create(app.CreateInput{
+		Content: "Will be purged externally",
+		Notes:   strings.Join(noteLines, "\n"),
+		Status:  domain.TaskStatusTodo,
+	})
+	m.reloadFromStore(false)
+	m, _ = pressKeys(m, "enter")
+	if m.overlay != overlayDetail {
+		t.Fatalf("expected overlayDetail, got %v", m.overlay)
+	}
+
+	// 2. Detail scroll after resize shrinking maxScroll: single 'k' must immediately decrement.
+	m.width, m.height = 90, 18
+	m, _ = pressKeys(m, "G")
+	oldScroll := m.detail.scroll
+	m.width, m.height = 120, 42
+	_, _, _, _, newMax, _, _, _ := m.detail.metrics(m.width, m.height)
+	if oldScroll <= newMax {
+		t.Fatalf("test setup expected oldScroll (%d) > newMax (%d)", oldScroll, newMax)
+	}
+	m, _ = pressKeys(m, "k")
+	if m.detail.scroll != max(0, newMax-1) {
+		t.Fatalf("expected first k after resize to clamp and step to %d, got %d", max(0, newMax-1), m.detail.scroll)
+	}
+
+	// Now purge task externally on disk and poll.
+	store := repofs.NewTaskStoreAt(tasksPath)
+	if err := store.Save(repofs.EmptyTaskData()); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(3 * time.Second)
+	_ = os.Chtimes(tasksPath, future, future)
+	next, _ := m.Update(filePollMsg{})
+	m = next.(Model)
+	if m.overlay != overlayNone {
+		t.Fatalf("expected Detail to close after external purge, got overlay=%v", m.overlay)
+	}
+	if !strings.Contains(m.toast.message, "removed externally") {
+		t.Fatalf("expected removed externally toast, got %+v", m.toast)
+	}
+	_ = tk
+
+	// 3. Help scroll after resize shrinking maxScroll: single 'k' must not stay stuck.
+	m.width, m.height = 80, 18
+	m, _ = pressKeys(m, "?")
+	m, _ = pressKeys(m, "G")
+	smallMax := helpMaxScroll(m.theme, m.keys, m.width, m.height)
+	m.width, m.height = 120, 30
+	tallMax := helpMaxScroll(m.theme, m.keys, m.width, m.height)
+	if smallMax <= tallMax {
+		t.Fatalf("test setup expected smallMax (%d) > tallMax (%d)", smallMax, tallMax)
+	}
+	m, _ = pressKeys(m, "k")
+	if m.helpScroll != max(0, tallMax-1) {
+		t.Fatalf("expected Help first k after resize to land on %d, got %d", max(0, tallMax-1), m.helpScroll)
+	}
+	// Help modal at width 80 still renders version label cleanly.
+	m.width, m.height = 80, 24
+	if hv := ansi.Strip(m.View()); !strings.Contains(hv, "v2.1.0") {
+		t.Fatalf("expected version label in Help modal at width 80:\n%s", hv)
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// 4. sync.log opens at exact maxScroll (not len-1), so first 'k' scrolls up immediately.
+	logPath, err := repofs.SyncLogPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logEntries []string
+	for i := 1; i <= 100; i++ {
+		logEntries = append(logEntries, fmt.Sprintf("2026-12-22T10:00:%02dZ sync ok #%03d", i%60, i))
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(logEntries, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.width, m.height = 100, 30
+	m, _ = pressKeys(m, ",", "3", "l")
+	wantMax := m.settings.logMaxScroll(m.width, m.height)
+	if m.settings.logScroll != wantMax {
+		t.Fatalf("sync.log opened at logScroll=%d, want exact maxScroll=%d", m.settings.logScroll, wantMax)
+	}
+	m, _ = pressKeys(m, "k")
+	if m.settings.logScroll != wantMax-1 {
+		t.Fatalf("first k in sync.log should decrement to %d, got %d", wantMax-1, m.settings.logScroll)
+	}
+	m, _ = pressKeys(m, "esc")
+
+	// 5. Narrow terminal clipping checks (60x16 General, Git, SyncInit & 80x24 wrapping).
+	m, _ = pressKeys(m, "1")
+	m.width, m.height = 60, 16
+	genNarrow := ansi.Strip(m.View())
+	if lines := strings.Split(genNarrow, "\n"); len(lines) != 16 {
+		t.Fatalf("Settings General at 60x16 expected 16 lines, got %d", len(lines))
+	}
+	for _, want := range []string{"Settings & Git Sync", "v2.1.0", "╰"} {
+		if !strings.Contains(genNarrow, want) {
+			t.Fatalf("Settings General at 60x16 clipped %q:\n%s", want, genNarrow)
+		}
+	}
+	m.width, m.height = 80, 24
+	m, _ = pressKeys(m, "3")
+	gitView := ansi.Strip(m.View())
+	if !strings.Contains(gitView, "$LAZYTODO_GIT_TOKEN") || !strings.Contains(gitView, "never saved") {
+		t.Fatalf("Git Sync tab at 80x24 clipped token safety note:\n%s", gitView)
 	}
 }

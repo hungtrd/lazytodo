@@ -2,10 +2,10 @@ package cli
 
 import (
 	"fmt"
-	"runtime"
 	"runtime/debug"
 
 	"github.com/spf13/cobra"
+	"go.hung.rocks/lazytodo/internal/app"
 )
 
 // version is overridden at build time with
@@ -16,57 +16,17 @@ import (
 // instead, which covers an install done with `go install ...@v1.2.3`.
 var version = "dev"
 
-type versionInfo struct {
-	Version  string `json:"version"`
-	Commit   string `json:"commit,omitempty"`
-	Built    string `json:"built,omitempty"`
-	Go       string `json:"go"`
-	Platform string `json:"platform"`
-}
+type versionInfo = app.BuildInfo
 
 // buildVersionInfo takes the build info as arguments rather than reading it
 // itself so the resolution rules stay testable without a real build.
 func buildVersionInfo(ldflagsVersion string, info *debug.BuildInfo, ok bool) versionInfo {
-	resolved := versionInfo{
-		Version:  ldflagsVersion,
-		Go:       runtime.Version(),
-		Platform: runtime.GOOS + "/" + runtime.GOARCH,
-	}
-	if !ok || info == nil {
-		return resolved
-	}
-
-	// ldflags wins; the module version only fills in for a plain `go install`,
-	// where a local build reports the placeholder "(devel)".
-	if resolved.Version == "dev" && info.Main.Version != "" && info.Main.Version != "(devel)" {
-		resolved.Version = info.Main.Version
-	}
-
-	var revision, modified string
-	for _, setting := range info.Settings {
-		switch setting.Key {
-		case "vcs.revision":
-			revision = setting.Value
-		case "vcs.time":
-			resolved.Built = setting.Value
-		case "vcs.modified":
-			modified = setting.Value
-		}
-	}
-	if revision != "" {
-		resolved.Commit = shortCommit(revision)
-		if modified == "true" {
-			resolved.Commit += "-dirty"
-		}
-	}
-	return resolved
+	return app.ResolveBuildInfo(ldflagsVersion, info, ok)
 }
 
-func shortCommit(revision string) string {
-	if len(revision) <= 7 {
-		return revision
-	}
-	return revision[:7]
+func currentBuildInfo() app.BuildInfo {
+	info, ok := debug.ReadBuildInfo()
+	return buildVersionInfo(version, info, ok)
 }
 
 func (a *cliApp) newVersionCommand() *cobra.Command {
