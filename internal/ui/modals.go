@@ -5,14 +5,35 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"go.hung.rocks/lazytodo/internal/app"
 	"go.hung.rocks/lazytodo/internal/domain"
 )
 
+func helpMaxScroll(t uiTheme, km uiKeyMap, termW, termH int) int {
+	if termW >= 100 {
+		return 0
+	}
+	w := max(36, min(termW-2, termW-4))
+	if termW >= 50 {
+		w = termW - 6
+	}
+	innerW := w - 2
+	leftGroups, rightGroups := km.helpColumns()
+	allGroups := append(leftGroups, rightGroups...)
+	allLines := renderKeyGroupColumn(t, allGroups, innerW-4)
+	viewH := max(6, min(len(allLines), termH-8))
+	return max(0, len(allLines)-viewH)
+}
+
 // renderHelpModal renders Artboard 08 (6C · Help):
 // 96 × 22 two-column layout generated from keymap.go; below 100 cols falls back
-// to a scrollable single column.
-func renderHelpModal(t uiTheme, km uiKeyMap, scroll, termW, termH int) string {
+// to a scrollable single column. Displays build/version metadata in the header.
+func renderHelpModal(t uiTheme, km uiKeyMap, buildInfo app.BuildInfo, scroll, termW, termH int) string {
 	leftGroups, rightGroups := km.helpColumns()
+	verLabel := "lazytodo " + buildInfo.ShortLabel()
+	if buildInfo.Platform != "" {
+		verLabel += " " + glyphDot + " " + buildInfo.Platform
+	}
 
 	if termW >= 100 {
 		w := min(96, termW-4)
@@ -24,7 +45,7 @@ func renderHelpModal(t uiTheme, km uiKeyMap, scroll, termW, termH int) string {
 		bodyH := max(len(leftLines), len(rightLines))
 
 		lines := []string{
-			t.renderTopBorder(w, t.textBold.Render("Keyboard shortcuts"), t.textMuted.Render("from keymap.go"), true, false),
+			t.renderTopBorder(w, t.textBold.Render("Keyboard shortcuts"), t.textMuted.Render(verLabel), true, false),
 			t.wrapBoxLine(w, "", true, false),
 		}
 		for r := 0; r < bodyH; r++ {
@@ -43,6 +64,7 @@ func renderHelpModal(t uiTheme, km uiKeyMap, scroll, termW, termH int) string {
 		lines = append(lines, t.wrapBoxLine(w, "", true, false))
 		lines = append(lines, t.renderDivider(w, "", "", true, false))
 		foot := renderKeyPair(t, "esc / ?", "close") + " " + t.mutedBorder.Render(glyphDot) + " " +
+			renderKeyPair(t, ",", "settings & git sync") + " " + t.mutedBorder.Render(glyphDot) + " " +
 			t.textMuted.Render("q never quits while an overlay or input is open")
 		lines = append(lines, t.wrapBoxLine(w, " "+foot, true, false))
 		lines = append(lines, t.renderBottomBorder(w, "", true, false))
@@ -50,7 +72,10 @@ func renderHelpModal(t uiTheme, km uiKeyMap, scroll, termW, termH int) string {
 	}
 
 	// Narrow terminal (< 100 cols): single scrollable column.
-	w := max(44, termW-6)
+	w := max(36, min(termW-2, termW-4))
+	if termW >= 50 {
+		w = termW - 6
+	}
 	innerW := w - 2
 	allGroups := append(leftGroups, rightGroups...)
 	allLines := renderKeyGroupColumn(t, allGroups, innerW-4)
@@ -63,14 +88,21 @@ func renderHelpModal(t uiTheme, km uiKeyMap, scroll, termW, termH int) string {
 		scroll = 0
 	}
 
+	shortVer := buildInfo.ShortLabel()
+	if lipgloss.Width("Keyboard shortcuts")+lipgloss.Width(shortVer)+10 > w {
+		shortVer = buildInfo.Version
+		if shortVer == "" {
+			shortVer = "dev"
+		}
+	}
 	lines := []string{
-		t.renderTopBorder(w, t.textBold.Render("Keyboard shortcuts"), t.textMuted.Render("j/k scroll"), true, false),
+		t.renderTopBorder(w, t.textBold.Render("Keyboard shortcuts"), t.textMuted.Render(shortVer), true, false),
 		t.wrapBoxLine(w, "", true, false),
 	}
 	for r := 0; r < viewH; r++ {
 		lines = append(lines, t.wrapBoxLine(w, "  "+allLines[scroll+r], true, false))
 	}
-	lines = append(lines, t.renderDivider(w, "", "", true, false))
+	lines = append(lines, t.renderDivider(w, "", t.textMuted.Render("j/k g/G scroll"), true, false))
 	lines = append(lines, t.wrapBoxLine(w, " "+renderKeyPair(t, "esc / ?", "close"), true, false))
 	lines = append(lines, t.renderBottomBorder(w, "", true, false))
 	return strings.Join(lines, "\n")

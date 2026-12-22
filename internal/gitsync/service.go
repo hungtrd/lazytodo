@@ -65,6 +65,7 @@ type Service struct {
 
 	mu             sync.Mutex
 	timer          *time.Timer
+	stopped        bool
 	dirtySeq       uint64
 	pushedSeq      uint64
 	status         Status
@@ -109,6 +110,25 @@ func (s *Service) SetCallbacks(onStatus func(Status), onReload func()) {
 	defer s.mu.Unlock()
 	s.onStatusChange = onStatus
 	s.onReload = onReload
+}
+
+// Stop cancels any pending debounce timer, detaches callbacks, and waits for
+// any in-flight Sync/Pull to finish so replacing the Service never races on the
+// same git repository. Must be called without holding workMu.
+func (s *Service) Stop() {
+	s.mu.Lock()
+	s.stopped = true
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.onStatusChange = nil
+	s.onReload = nil
+	s.mu.Unlock()
+
+	// Wait for any in-flight Sync/Pull to release the repo cleanly.
+	s.syncMu.Lock()
+	s.syncMu.Unlock()
 }
 
 func remoteName(cfg repository.GitSync) string {
@@ -167,6 +187,10 @@ func (s *Service) NotifyChangedLocked(reason string) {
 	s.dirtySeq++
 	s.status.State = StatePending
 	s.status.Message = ""
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
 	status := s.status
 	onStatus := s.onStatusChange
 	if s.autoPush {
@@ -174,6 +198,12 @@ func (s *Service) NotifyChangedLocked(reason string) {
 			s.timer.Stop()
 		}
 		s.timer = time.AfterFunc(s.debounce, func() {
+			s.mu.Lock()
+			stopped := s.stopped
+			s.mu.Unlock()
+			if stopped {
+				return
+			}
 			if err := s.Sync(); err != nil {
 				s.logf("background sync failed: %v", err)
 			}
@@ -212,6 +242,13 @@ func (s *Service) Flush() error {
 func (s *Service) Sync() error {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
+
+	s.mu.Lock()
+	stopped := s.stopped
+	s.mu.Unlock()
+	if stopped {
+		return nil
+	}
 
 	s.setStatus(StateSyncing, "")
 

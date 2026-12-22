@@ -43,7 +43,9 @@ type uiKeyMap struct {
 	// Views & app
 	BacklogView  key.Binding
 	ArchiveView  key.Binding
+	Settings     key.Binding
 	ToggleLayout key.Binding
+	Reload       key.Binding
 	SyncNow      key.Binding
 	Help         key.Binding
 	Quit         key.Binding
@@ -155,13 +157,21 @@ func defaultKeyMap() uiKeyMap {
 			key.WithKeys("A"),
 			key.WithHelp("A", "archive view"),
 		),
+		Settings: key.NewBinding(
+			key.WithKeys(","),
+			key.WithHelp(",", "settings & git sync"),
+		),
 		ToggleLayout: key.NewBinding(
 			key.WithKeys("V"),
 			key.WithHelp("V", "horizontal / vertical layout"),
 		),
+		Reload: key.NewBinding(
+			key.WithKeys("ctrl+r"),
+			key.WithHelp("ctrl+r", "reload from disk"),
+		),
 		SyncNow: key.NewBinding(
-			key.WithKeys("S", "ctrl+r"),
-			key.WithHelp("S  ctrl+r", "sync now"),
+			key.WithKeys("S"),
+			key.WithHelp("S", "git sync now"),
 		),
 		Help: key.NewBinding(
 			key.WithKeys("?"),
@@ -200,8 +210,8 @@ func (km uiKeyMap) helpColumns() (left, right []keyGroup) {
 		{
 			Title: "Views & app",
 			Bindings: []key.Binding{
-				km.BacklogView, km.ArchiveView, km.ToggleLayout, km.SyncNow,
-				km.Help, km.Quit, km.ForceQuit,
+				km.BacklogView, km.ArchiveView, km.Settings, km.ToggleLayout,
+				km.Reload, km.SyncNow, km.Help, km.Quit, km.ForceQuit,
 			},
 		},
 	}

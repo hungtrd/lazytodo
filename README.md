@@ -166,7 +166,7 @@ lazytodo ui --space work/iam   # start filtered to a space
 lazytodo ui --here             # start filtered to the current directory binding
 ```
 
-The TUI uses ANSI 16 palette colors (adapting automatically to your terminal theme) and degrades cleanly under `NO_COLOR=1` with thick focus borders and bracketed space pills.
+The TUI uses ANSI 16 palette colors (adapting automatically to your terminal theme), degrades cleanly under `NO_COLOR=1`, and watches `tasks.jsonl` every second so external updates from the CLI or AI agents appear automatically without restarting.
 
 ![lazytodo task detail overlay](docs/assets/tui-detail.png)
 
@@ -178,7 +178,7 @@ The TUI uses ANSI 16 palette colors (adapting automatically to your terminal the
 | | `h` / `l`, `←` / `→` | Switch focused column (`Todo` / `Doing` / `Done`) |
 | | `g` / `G` | Jump to top / bottom |
 | | `ctrl+d` / `ctrl+u` | Half-page down / up |
-| **Task actions** | `enter` / `o` | Open task detail overlay (scrollable notes, timestamps, due urgency) |
+| **Task actions** | `enter` / `o` | Open task detail overlay (`j`/`k`, `ctrl+d`/`ctrl+u`, `g`/`G` scroll notes; `space`/`b` toggle done/backlog) |
 | | `n` | New task (prefills active Space; defaults to `backlog` in Backlog View) |
 | | `e` | Edit task (`ctrl+e` opens notes in `$VISUAL`/`$EDITOR`) |
 | | `space` / `x` | Toggle `done` (returns to `todo` if already `done`) |
@@ -193,9 +193,11 @@ The TUI uses ANSI 16 palette colors (adapting automatically to your terminal the
 | | `esc` | Close overlay, clear active filter, or return to board |
 | **Views & app** | `B` | Toggle Backlog View (`t`/`L` promotes to `todo`, `A` jumps to Archive) |
 | | `A` | Toggle Archive View (`r` restores to `todo`, `R` picks status, `P` purges with confirmation, `B` jumps to Backlog) |
+| | `,` | Open Settings & Git Sync modal (`1` General & Storage, `2` Bindings, `3` Git Sync & `sync.log`) |
 | | `V` | Toggle horizontal / vertical board layout (persisted to `settings.json`) |
-| | `S` / `ctrl+r` | Trigger git sync now |
-| | `?` | Open keyboard shortcuts modal |
+| | `ctrl+r` | Reload tasks from disk immediately |
+| | `S` | Trigger git sync now |
+| | `?` | Open keyboard shortcuts & build/version modal |
 | | `q` / `ctrl+c` | Quit (board/views only for `q`; never quits while typing in an input) |
 
 ## Git sync
