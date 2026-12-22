@@ -4,9 +4,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/repository"
-	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/repository"
+	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
 )
 
 func taskData(nextID int64, items ...domain.Task) repository.TaskData {

@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/gitsync"
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/gitsync"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 const SpaceEnv = "LAZYTODO_SPACE"

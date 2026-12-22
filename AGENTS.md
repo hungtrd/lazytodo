@@ -4,7 +4,7 @@ A todo manager: a scriptable Go CLI (Cobra) with an optional Bubble Tea kanban T
 
 ## Commands
 
-- `make run`: shows CLI help with `go run ./cmd/lazytodo`.
+- `make run`: shows CLI help with `go run .`.
 - `make ui`: starts the interactive TUI with `--ui`.
 - `make build`: builds the `lazytodo` binary, stamping the version via `-ldflags` (override with `VERSION=v0.1.0 make build`).
 - `make test`: runs `go test ./... -cover` across all packages.

@@ -10,7 +10,7 @@ import (
 
 // version is overridden at build time with
 //
-//	-ldflags "-X github.com/hungtrd/lazytodo/internal/cli.version=v0.1.0"
+//	-ldflags "-X go.hung.rocks/lazytodo/internal/cli.version=v0.1.0"
 //
 // Left at its default the value is recovered from the module build info
 // instead, which covers an install done with `go install ...@v1.2.3`.

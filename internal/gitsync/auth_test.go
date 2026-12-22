@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 const fakeToken = "github_pat_11ABCDEFG_supersecretvalue"

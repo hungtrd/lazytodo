@@ -3,8 +3,8 @@ package main
 import (
 	"os"
 
-	"github.com/hungtrd/lazytodo/internal/cli"
-	"github.com/hungtrd/lazytodo/internal/ui"
+	"go.hung.rocks/lazytodo/internal/cli"
+	"go.hung.rocks/lazytodo/internal/ui"
 )
 
 func main() {

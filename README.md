@@ -17,15 +17,27 @@ A terminal-first task manager with a scriptable Go CLI (Cobra) and an optional k
 
 ## Install
 
-Prerequisites: Go 1.24.2+
-
-- Via `go install`:
+- **Quick install (macOS & Linux, no Go required)**:
 
   ```bash
-  go install github.com/hungtrd/lazytodo/cmd/lazytodo@latest
+  curl -fsSL https://tools.hung.rocks/lazytodo/install.sh | sh
   ```
 
-- From source:
+  Optional overrides: `LAZYTODO_VERSION=v0.2.0` and `LAZYTODO_INSTALL_DIR=/usr/local/bin`.
+
+- **Homebrew (macOS & Linux)**:
+
+  ```bash
+  brew install hungtrd/tap/lazytodo
+  ```
+
+- **Via `go install`** (Go 1.24.2+):
+
+  ```bash
+  go install go.hung.rocks/lazytodo@latest
+  ```
+
+- **From source**:
 
   ```bash
   git clone https://github.com/hungtrd/lazytodo.git

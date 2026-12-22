@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
+	"go.hung.rocks/lazytodo/internal/domain"
+	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
 )
 
 // PrepareRepo safely prepares a dedicated sync directory for url/branch/remote:

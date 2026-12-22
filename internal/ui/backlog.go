@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/hungtrd/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 // renderBacklogView renders the full-width Backlog table (Phương án A):

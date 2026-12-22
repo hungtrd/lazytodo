@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 const (

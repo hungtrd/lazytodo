@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/terminalstyle"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/terminalstyle"
 )
 
 func TestWriteTaskTable_ShowsSpaceTagsNoteAndSanitizesANSI(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/hungtrd/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 // renderArchiveView renders Artboard 07 (6B · Archive view): full-width table

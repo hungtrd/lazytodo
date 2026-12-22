@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 const (

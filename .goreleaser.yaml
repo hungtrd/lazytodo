@@ -1,0 +1,63 @@
+version: 2
+
+project_name: lazytodo
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: lazytodo
+    main: .
+    binary: lazytodo
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X go.hung.rocks/lazytodo/internal/cli.version={{ .Tag }}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^Merge pull request"
+      - "^Merge branch"
+
+homebrew_casks:
+  - name: lazytodo
+    ids:
+      - default
+    binaries:
+      - lazytodo
+    directory: Casks
+    homepage: https://github.com/hungtrd/lazytodo
+    description: Terminal-first task manager with a scriptable Go CLI, kanban TUI, and 3-way git sync
+    license: MIT
+    skip_upload: "{{ if or .IsPrerelease (not .Env.HOMEBREW_TAP_TOKEN) }}true{{ else }}false{{ end }}"
+    repository:
+      owner: hungtrd
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    hooks:
+      post:
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/lazytodo"]
+          end

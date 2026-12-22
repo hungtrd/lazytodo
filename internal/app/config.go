@@ -3,9 +3,9 @@ package app
 import (
 	"fmt"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/repository"
-	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/repository"
+	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
 )
 
 type ConfigService struct {

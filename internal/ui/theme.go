@@ -7,8 +7,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/muesli/termenv"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 // ANSI 16 semantic color indices (Spec 2: Color tokens & glyphs).

@@ -5,7 +5,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 const AgentModeEnv = "LAZYTODO_AGENT_MODE"
