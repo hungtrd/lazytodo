@@ -6,8 +6,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/gitsync"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/gitsync"
 )
 
 type toastKind int

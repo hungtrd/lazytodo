@@ -7,7 +7,7 @@ import (
 	iofs "io/fs"
 	"os"
 
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 // SettingsStore keeps synced preferences beside the tasks file so they travel

@@ -13,9 +13,9 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
-	"github.com/hungtrd/lazytodo/internal/app"
-	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/muesli/termenv"
+	"go.hung.rocks/lazytodo/internal/app"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 // ErrNoTerminal is returned when standalone `lazytodo edit <id>` is invoked

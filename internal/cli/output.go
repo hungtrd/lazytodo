@@ -11,10 +11,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/repository"
-	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
-	"github.com/hungtrd/lazytodo/internal/terminalstyle"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/repository"
+	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
+	"go.hung.rocks/lazytodo/internal/terminalstyle"
 )
 
 type taskJSON struct {

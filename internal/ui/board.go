@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/hungtrd/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 var boardStatuses = domain.ActiveStatuses()

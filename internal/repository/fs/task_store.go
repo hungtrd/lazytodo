@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strconv"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 // maxLineBytes bounds a single JSONL record against a corrupt file.

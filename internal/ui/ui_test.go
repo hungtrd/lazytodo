@@ -9,12 +9,12 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/hungtrd/lazytodo/internal/app"
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/gitsync"
-	"github.com/hungtrd/lazytodo/internal/repository"
-	repofs "github.com/hungtrd/lazytodo/internal/repository/fs"
 	"github.com/muesli/termenv"
+	"go.hung.rocks/lazytodo/internal/app"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/gitsync"
+	"go.hung.rocks/lazytodo/internal/repository"
+	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
 )
 
 type memConfigRepo struct {

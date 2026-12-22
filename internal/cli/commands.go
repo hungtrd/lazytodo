@@ -6,9 +6,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hungtrd/lazytodo/internal/app"
-	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/spf13/cobra"
+	"go.hung.rocks/lazytodo/internal/app"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 func (a *cliApp) resolveSpace(flagValue string, flagChanged, here bool) (string, error) {

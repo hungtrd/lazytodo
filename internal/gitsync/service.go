@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 const (

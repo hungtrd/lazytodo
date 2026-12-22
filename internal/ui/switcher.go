@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
-	"github.com/hungtrd/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 type spaceItem struct {

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/hungtrd/lazytodo/internal/domain"
-	"github.com/hungtrd/lazytodo/internal/repository"
+	"go.hung.rocks/lazytodo/internal/domain"
+	"go.hung.rocks/lazytodo/internal/repository"
 )
 
 // Syncer mirrors task and settings persistence to a remote store.

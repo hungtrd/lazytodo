@@ -1,6 +1,6 @@
 package repository
 
-import "github.com/hungtrd/lazytodo/internal/domain"
+import "go.hung.rocks/lazytodo/internal/domain"
 
 // CurrentTaskDataVersion is the clean-slate v2 JSONL schema version.
 const CurrentTaskDataVersion = 5

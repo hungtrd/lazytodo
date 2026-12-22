@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/hungtrd/lazytodo/internal/domain"
 	"github.com/muesli/termenv"
+	"go.hung.rocks/lazytodo/internal/domain"
 )
 
 func TestThemeUsesBasicTerminalColors(t *testing.T) {
