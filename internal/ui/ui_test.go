@@ -814,7 +814,16 @@ func TestUI_DetailAndHelpScrollClampingAndFastKeys(t *testing.T) {
 	}
 }
 
+func setTestGitIdentity(t *testing.T) {
+	t.Helper()
+	t.Setenv("GIT_AUTHOR_NAME", "Test")
+	t.Setenv("GIT_AUTHOR_EMAIL", "test@example.com")
+	t.Setenv("GIT_COMMITTER_NAME", "Test")
+	t.Setenv("GIT_COMMITTER_EMAIL", "test@example.com")
+}
+
 func TestUI_SettingsGeneralBindingsAndGitSync(t *testing.T) {
+	setTestGitIdentity(t)
 	baseDir := t.TempDir()
 	t.Setenv("LAZYTODO_DIR", baseDir)
 	m, eng, _ := newTestModel(t, false)
@@ -951,6 +960,7 @@ func TestUI_GitSyncMutationDoesNotDeadlockProgram(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
+	setTestGitIdentity(t)
 	baseDir := t.TempDir()
 	t.Setenv("LAZYTODO_DIR", baseDir)
 	bareRepo := filepath.Join(t.TempDir(), "remote.git")
