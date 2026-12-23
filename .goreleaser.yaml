@@ -49,15 +49,15 @@ homebrew_casks:
     homepage: https://github.com/hungtrd/lazytodo
     description: Terminal-first task manager with a scriptable Go CLI, kanban TUI, and 3-way git sync
     license: MIT
-    skip_upload: "{{ if or .IsPrerelease (not .Env.HOMEBREW_TAP_TOKEN) }}true{{ else }}false{{ end }}"
+    skip_upload: '{{ if not (index .Env "HOMEBREW_TAP_TOKEN") }}true{{ else }}auto{{ end }}'
     repository:
       owner: hungtrd
       name: homebrew-tap
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+      token: '{{ index .Env "HOMEBREW_TAP_TOKEN" }}'
     hooks:
       post:
-        install: |
-          if OS.mac?
-            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/lazytodo"]
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/lazytodo"]
           end
