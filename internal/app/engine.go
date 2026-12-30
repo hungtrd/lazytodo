@@ -34,8 +34,11 @@ type CreateInput struct {
 }
 
 type Patch struct {
-	Content         *string
-	Notes           *string
+	Content *string
+	Notes   *string
+	// BaseNotes is the revision Notes was edited from. When set, paragraphs
+	// added to the task since then are merged in instead of overwritten.
+	BaseNotes       *string
 	AppendNote      string
 	AppendTimestamp bool
 	Status          *domain.TaskStatus
@@ -457,7 +460,12 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 		t.Content = content
 	}
 	if patch.Notes != nil {
-		t.Notes = strings.TrimSpace(*patch.Notes)
+		notes := strings.TrimSpace(*patch.Notes)
+		if patch.BaseNotes != nil {
+			// The edit being saved is the newer side.
+			notes = domain.MergeNotes(*patch.BaseNotes, t.Notes, notes, 0, 1)
+		}
+		t.Notes = notes
 	}
 	if note := strings.TrimSpace(patch.AppendNote); note != "" {
 		if patch.AppendTimestamp {
