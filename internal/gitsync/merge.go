@@ -195,7 +195,7 @@ func readMergeInput(path string) (repository.TaskData, error) {
 //   - Disjoint field edits on the same task both survive.
 //   - Same-field conflicts resolve to the side with the later updated_at.
 //   - Tags reconcile additions and removals relative to base.
-//   - Dual appends to Notes relative to base are concatenated cleanly.
+//   - Notes merge paragraph by paragraph (domain.MergeNotes).
 //   - Edits beat Purges; colliding short IDs are deterministically renumbered.
 func MergeTaskData(base, ours, theirs repository.TaskData) (repository.TaskData, error) {
 	baseByUID := indexByUID(base)
@@ -253,7 +253,7 @@ func mergeTaskFields(base, ours, theirs domain.Task) domain.Task {
 	out.CompletedAt = mergeOrdered(base.CompletedAt, ours.CompletedAt, theirs.CompletedAt, oursStamp, theirsStamp)
 	out.ArchivedAt = mergeOrdered(base.ArchivedAt, ours.ArchivedAt, theirs.ArchivedAt, oursStamp, theirsStamp)
 	out.Tags = mergeTags(base.Tags, ours.Tags, theirs.Tags)
-	out.Notes = mergeNotes(base.Notes, ours.Notes, theirs.Notes, oursStamp, theirsStamp)
+	out.Notes = domain.MergeNotes(base.Notes, ours.Notes, theirs.Notes, oursStamp, theirsStamp)
 
 	if out.Status != domain.TaskStatusArchived {
 		out.ArchivedAt = 0
@@ -374,53 +374,6 @@ func mergeTags(base, ours, theirs []string) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func mergeNotes(base, ours, theirs string, oursStamp, theirsStamp int64) string {
-	if ours == theirs {
-		return ours
-	}
-	if ours == base {
-		return theirs
-	}
-	if theirs == base {
-		return ours
-	}
-	// If both sides appended to base, preserve both appended segments in
-	// chronological (or deterministic lexical) order.
-	if strings.HasPrefix(ours, base) && strings.HasPrefix(theirs, base) {
-		sufOurs := strings.TrimSpace(strings.TrimPrefix(ours, base))
-		sufTheirs := strings.TrimSpace(strings.TrimPrefix(theirs, base))
-		if sufOurs == sufTheirs {
-			return joinNoteParts(base, sufOurs)
-		}
-		first, second := sufOurs, sufTheirs
-		if theirsStamp < oursStamp || (theirsStamp == oursStamp && sufTheirs < sufOurs) {
-			first, second = sufTheirs, sufOurs
-		}
-		return joinNoteParts(base, first, second)
-	}
-	if theirsStamp != oursStamp {
-		if theirsStamp > oursStamp {
-			return theirs
-		}
-		return ours
-	}
-	if theirs > ours {
-		return theirs
-	}
-	return ours
-}
-
-func joinNoteParts(parts ...string) string {
-	var nonEmpty []string
-	for _, p := range parts {
-		trimmed := strings.TrimSpace(p)
-		if trimmed != "" {
-			nonEmpty = append(nonEmpty, trimmed)
-		}
-	}
-	return strings.Join(nonEmpty, "\n\n")
 }
 
 func toSet(items []string) map[string]struct{} {

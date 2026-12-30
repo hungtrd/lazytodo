@@ -154,7 +154,7 @@ Pass `--json` to any command for machine-readable output. Lists return arrays, s
 
 ### Interactive edit
 
-Running `lazytodo edit <id|uid>` with no field flags opens the Bubble Tea form directly in the terminal to edit content, space, status, star, tags, due date/time, and multi-line notes (`ctrl+e` opens notes in `$VISUAL`/`$EDITOR`). `tab`/`shift+tab` navigates fields, `ctrl+s` saves, and `esc` prompts before discarding unsaved edits. Outside a terminal (or under `LAZYTODO_AGENT_MODE=1`) it exits immediately with a structured error.
+Running `lazytodo edit <id|uid>` with no field flags opens the Bubble Tea form directly in the terminal to edit content, space, status, star, tags, due date/time, and multi-line notes (`ctrl+e` opens notes in `$VISUAL`/`$EDITOR`). `tab`/`shift+tab` navigates fields, `ctrl+s` saves, and `esc` prompts before discarding unsaved edits. Notes and tags added to the task by another process while the form is open are kept when you save. Outside a terminal (or under `LAZYTODO_AGENT_MODE=1`) it exits immediately with a structured error.
 
 ## Terminal UI
 
@@ -227,7 +227,7 @@ Useful `sync init` flags: `--path <dir>` (default `~/.lazytodo/sync`), `--branch
 
 - **Disjoint field edits survive**: editing `due_at` on machine A while changing `status` or `space` on machine B preserves both changes.
 - **Tags reconcile add/remove**: concurrent tag additions and removals are computed against the common ancestor.
-- **Dual note appends combine**: appending paragraphs on two machines preserves both paragraphs in chronological order.
+- **Notes merge by paragraph**: paragraphs added on either machine survive, wherever they were added; only when both rewrote the same paragraph does the newer edit win.
 - **Same-field conflicts**: the newer `updated_at` wins, with deterministic commutative tie-breaks.
 - **Edits beat purges**: a task purged on one machine survives if edited on the other.
 - **Short ID collisions**: offline tasks assigned the same short ID are both kept and one is deterministically renumbered (permanent `uid` is preserved).

@@ -380,6 +380,7 @@ func (f *editFormModel) toPatch() (app.Patch, bool, error) {
 	}
 	if notes != f.original.Notes {
 		p.Notes = &notes
+		p.BaseNotes = &f.original.Notes
 		changed = true
 	}
 	if f.status != f.original.Status {
@@ -401,8 +402,10 @@ func (f *editFormModel) toPatch() (app.Patch, bool, error) {
 		changed = true
 	}
 	if !slices.Equal(tags, f.original.Tags) {
-		p.ReplaceTags = true
-		p.Tags = tags
+		// Send only the difference so tags added elsewhere while the form was
+		// open are kept.
+		p.AddTags = tagsNotIn(tags, f.original.Tags)
+		p.RemoveTags = tagsNotIn(f.original.Tags, tags)
 		changed = true
 	}
 	if due != f.original.DueAt {
@@ -414,6 +417,16 @@ func (f *editFormModel) toPatch() (app.Patch, bool, error) {
 		changed = true
 	}
 	return p, changed, nil
+}
+
+func tagsNotIn(tags, other []string) []string {
+	var out []string
+	for _, tag := range tags {
+		if !slices.Contains(other, tag) {
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 // render renders Artboard 06 (80 × 21 clamped cleanly down to 60 × 16).
