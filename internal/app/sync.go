@@ -308,12 +308,16 @@ func (e *Engine) InitSync(in SyncInitInput) (SyncInitResult, error) {
 		return SyncInitResult{}, domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)
 	}
 
-	// Hold workMu across local-task merge, config save, old-file cleanup, and
-	// store rebind so concurrent local writes can never slip between merge and removal.
-	e.workMu.Lock()
+	// Hold the old store's lock across local-task merge, config save, old-file
+	// cleanup, and store rebind so writes from this or another process can never
+	// slip between merge and removal.
+	unlock, err := e.lockStore()
+	if err != nil {
+		return SyncInitResult{}, err
+	}
 	mergedLocal, err := gitsync.MergeExistingTasksFile(oldTasksPath, newTasksPath)
 	if err != nil {
-		e.workMu.Unlock()
+		unlock()
 		return SyncInitResult{}, err
 	}
 	oldSettingsPath := repofs.SettingsFilePath(oldTasksPath)
@@ -321,7 +325,7 @@ func (e *Engine) InitSync(in SyncInitInput) (SyncInitResult, error) {
 	copiedSettings, _ := repofs.CopyFile(oldSettingsPath, newSettingsPath, false)
 
 	if err := e.configRepo.Save(next); err != nil {
-		e.workMu.Unlock()
+		unlock()
 		return SyncInitResult{}, err
 	}
 	if mergedLocal && oldTasksPath != newTasksPath {
@@ -334,7 +338,7 @@ func (e *Engine) InitSync(in SyncInitInput) (SyncInitResult, error) {
 	e.settingsRepo = repofs.NewSettingsStoreFor(newTasksPath)
 	nextSyncer.SetWorkMutex(&e.workMu)
 	e.syncer = nextSyncer
-	e.workMu.Unlock()
+	unlock()
 
 	if err := nextSyncer.Sync(); err != nil {
 		return SyncInitResult{}, domain.WrapError(domain.ErrCodeSync, err.Error(), "", err)

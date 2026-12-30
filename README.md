@@ -274,6 +274,10 @@ Tasks are persisted as clean-slate JSONL schema version 5: a header line with th
 {"id":"2","uid":"14fb72495d3e10cc","content":"Fix auth timeout","notes":"Check Redis pool","status":"doing","space":"work/iam","tags":["bug","urgent"],"is_starred":true,"due_at":"2026-12-18 14:30","started_at":1786524500,"created_at":1786524466,"updated_at":1786524500}
 ```
 
+### Concurrent use
+
+The CLI, the TUI and several agents can use the same store at once on one machine: each change locks the store, so parallel writes queue instead of overwriting each other. A command that waits more than 30 seconds fails with a storage error and changes nothing. The lock covers macOS and Linux; network filesystems without `flock` support work without it.
+
 ## Environment variables
 
 | Variable | Purpose |

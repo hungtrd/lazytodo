@@ -7,6 +7,7 @@ One Go binary: a Cobra CLI with an optional Bubble Tea TUI, storing tasks as JSO
 - Dependencies point inward: `cli` and `ui` call `app`; `app` coordinates `domain`, `repository`, and `gitsync`; `domain` depends on nothing. Business rules, validation (`Space`, `Tag`), `Binding` resolution, `AgentMode` checks, and serialized storage/sync locking live in `internal/app`.
 - `cli` never imports `ui`: `main.go` (and the compatibility entrypoint `cmd/lazytodo/main.go`) injects the TUI through `cli.Dependencies` ([ADR 0007](adr/0007-tui-injected-into-cli.md)).
 - `app.Engine` shares its work mutex with `gitsync.Service` so local file writes, `git commit`, and `git merge` never race, while network operations (`fetch`, `push`) stay outside the work lock ([ADR 0006](adr/0006-sync-never-blocks-task-operations.md)).
+- The work mutex covers one process. Code that reads or writes the store, or runs git on its working tree, also takes the cross-process lock (`Engine.lockStore` / `rlockStore`, `Service.lockWork`), held across the whole load-modify-save cycle. It is an advisory `flock` on the store's directory, so there is no lock file for `git add -A` to commit.
 - User-facing behaviour (commands, flags, keybindings, sync rules, storage format) is documented in `README.md`, and the CLI surface for agents in `skills/lazytodo/SKILL.md`.
 
 ## State

@@ -11,6 +11,7 @@ import (
 
 	"go.hung.rocks/lazytodo/internal/domain"
 	"go.hung.rocks/lazytodo/internal/repository"
+	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
 )
 
 // Syncer mirrors task and settings persistence to a remote store.
@@ -62,7 +63,8 @@ type TagCount struct {
 // Engine coordinates task operations, persistence, bindings, settings, and git
 // sync through a single work mutex. Every read/write reloads from disk under the
 // lock so background sync merges or concurrent CLI invocations are never
-// overwritten by a stale in-memory cache.
+// overwritten by a stale in-memory cache. workMu only covers this process;
+// lockStore and rlockStore add the store's cross-process lock.
 type Engine struct {
 	workMu       sync.Mutex
 	taskRepo     repository.TaskRepository
@@ -112,6 +114,30 @@ func (e *Engine) BuildInfo() BuildInfo {
 	return e.buildInfo
 }
 
+// lockStore serializes a load-modify-save cycle with every goroutine and every
+// other lazytodo process using the same store.
+func (e *Engine) lockStore() (unlock func(), err error) { return e.lockWith(repofs.LockStore) }
+
+// rlockStore is lockStore for reads: it only waits for writers in other processes.
+func (e *Engine) rlockStore() (unlock func(), err error) { return e.lockWith(repofs.RLockStore) }
+
+func (e *Engine) lockWith(lock func(tasksPath string) (func(), error)) (func(), error) {
+	e.workMu.Lock()
+	pather, ok := e.taskRepo.(interface{ Path() string })
+	if !ok {
+		return e.workMu.Unlock, nil
+	}
+	release, err := lock(pather.Path())
+	if err != nil {
+		e.workMu.Unlock()
+		return nil, err
+	}
+	return func() {
+		release()
+		e.workMu.Unlock()
+	}, nil
+}
+
 // ConfigRepo exposes the config repository for Settings/Bindings views.
 func (e *Engine) ConfigRepo() repository.ConfigRepository {
 	return e.configRepo
@@ -141,8 +167,11 @@ func (e *Engine) ResolveHereSpace(cwd string) string {
 }
 
 func (e *Engine) Load() (map[domain.TaskStatus][]domain.Task, error) {
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.rlockStore()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	data, err := e.taskRepo.Load()
 	if err != nil {
 		return nil, err
@@ -151,8 +180,11 @@ func (e *Engine) Load() (map[domain.TaskStatus][]domain.Task, error) {
 }
 
 func (e *Engine) GetLayoutVertical() (bool, error) {
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.rlockStore()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 	settings, err := e.settingsRepo.Load()
 	if err != nil {
 		return false, err
@@ -164,8 +196,11 @@ func (e *Engine) GetLayoutVertical() (bool, error) {
 }
 
 func (e *Engine) SetLayoutVertical(vertical bool) error {
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.lockStore()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	settings, err := e.settingsRepo.Load()
 	if err != nil {
 		return err
@@ -207,8 +242,11 @@ func (e *Engine) Create(in CreateInput) (domain.Task, error) {
 		return domain.Task{}, err
 	}
 
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.lockStore()
+	if err != nil {
+		return domain.Task{}, err
+	}
+	defer unlock()
 
 	data, err := e.taskRepo.Load()
 	if err != nil {
@@ -250,8 +288,11 @@ func (e *Engine) Create(in CreateInput) (domain.Task, error) {
 }
 
 func (e *Engine) Get(ref string) (domain.Task, error) {
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.rlockStore()
+	if err != nil {
+		return domain.Task{}, err
+	}
+	defer unlock()
 	data, err := e.taskRepo.Load()
 	if err != nil {
 		return domain.Task{}, err
@@ -292,8 +333,11 @@ func (e *Engine) List(filter domain.TaskFilter) ([]domain.Task, error) {
 		filter.DueBefore = normalizedDue
 	}
 
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.rlockStore()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	data, err := e.taskRepo.Load()
 	if err != nil {
 		return nil, err
@@ -387,8 +431,11 @@ func (e *Engine) Update(ref string, patch Patch) (domain.Task, error) {
 		return domain.Task{}, domain.NewError(domain.ErrCodeInvalidInput, "invalid task status", "")
 	}
 
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.lockStore()
+	if err != nil {
+		return domain.Task{}, err
+	}
+	defer unlock()
 
 	data, err := e.taskRepo.Load()
 	if err != nil {
@@ -548,8 +595,11 @@ func (e *Engine) Restore(ref string, to domain.TaskStatus) (domain.Task, error) 
 }
 
 func (e *Engine) Purge(ref string) (domain.Task, error) {
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.lockStore()
+	if err != nil {
+		return domain.Task{}, err
+	}
+	defer unlock()
 	data, err := e.taskRepo.Load()
 	if err != nil {
 		return domain.Task{}, err
@@ -567,8 +617,11 @@ func (e *Engine) Purge(ref string) (domain.Task, error) {
 }
 
 func (e *Engine) PurgeArchived() (int, error) {
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.lockStore()
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	data, err := e.taskRepo.Load()
 	if err != nil {
 		return 0, err
@@ -631,8 +684,11 @@ func (e *Engine) listNonArchived(spaceFilter string) ([]domain.Task, error) {
 		}
 		spaceFilter = normalized
 	}
-	e.workMu.Lock()
-	defer e.workMu.Unlock()
+	unlock, err := e.rlockStore()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	data, err := e.taskRepo.Load()
 	if err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.hung.rocks/lazytodo/internal/repository"
+	repofs "go.hung.rocks/lazytodo/internal/repository/fs"
 )
 
 const (
@@ -62,6 +63,8 @@ type Service struct {
 	// workMu serializes git worktree/index mutations with store file writes.
 	// Can be shared with app.Engine via SetWorkMutex.
 	workMu *sync.Mutex
+	// tasksPath locates the store whose cross-process lock is taken with workMu.
+	tasksPath string
 
 	mu             sync.Mutex
 	timer          *time.Timer
@@ -77,6 +80,10 @@ func New(dir string, cfg repository.GitSync, logPath string) (*Service, error) {
 	if !Available() {
 		return nil, fmt.Errorf("git is not installed or not on PATH")
 	}
+	tasksPath, err := repofs.TasksFilePath(repository.Config{StorageRoot: dir})
+	if err != nil {
+		return nil, err
+	}
 	remoteURL := ""
 	runner := NewRunner(dir, Auth{})
 	if runner.IsRepoRoot() {
@@ -85,13 +92,14 @@ func New(dir string, cfg repository.GitSync, logPath string) (*Service, error) {
 
 	auth := NewAuth(cfg, remoteURL)
 	return &Service{
-		runner:   NewRunner(dir, auth),
-		remote:   remoteName(cfg),
-		branch:   branchName(cfg),
-		autoPush: cfg.AutoPush,
-		debounce: debounceDuration(cfg),
-		logPath:  logPath,
-		workMu:   &sync.Mutex{},
+		runner:    NewRunner(dir, auth),
+		tasksPath: tasksPath,
+		remote:    remoteName(cfg),
+		branch:    branchName(cfg),
+		autoPush:  cfg.AutoPush,
+		debounce:  debounceDuration(cfg),
+		logPath:   logPath,
+		workMu:    &sync.Mutex{},
 	}, nil
 }
 
@@ -101,6 +109,21 @@ func (s *Service) SetWorkMutex(mu *sync.Mutex) {
 	if mu != nil {
 		s.workMu = mu
 	}
+}
+
+// lockWork takes workMu plus the store's cross-process lock, so git never
+// touches the working tree while another lazytodo process is writing to it.
+func (s *Service) lockWork() (unlock func(), err error) {
+	s.workMu.Lock()
+	release, err := repofs.LockStore(s.tasksPath)
+	if err != nil {
+		s.workMu.Unlock()
+		return nil, err
+	}
+	return func() {
+		release()
+		s.workMu.Unlock()
+	}, nil
 }
 
 // SetCallbacks registers optional listeners invoked on status transitions and
@@ -166,14 +189,20 @@ func (s *Service) Status() Status {
 func (s *Service) StatusLabel() string { return s.Status().Label() }
 
 // NotifyChanged commits changes locally right away and schedules a debounced
-// push. Callers that already hold the shared workMu must call NotifyChangedLocked.
+// push. Callers that already hold the shared workMu and the store lock must call
+// NotifyChangedLocked.
 func (s *Service) NotifyChanged(reason string) {
-	s.workMu.Lock()
-	defer s.workMu.Unlock()
+	unlock, err := s.lockWork()
+	if err != nil {
+		s.fail("commit", err)
+		return
+	}
+	defer unlock()
 	s.NotifyChangedLocked(reason)
 }
 
-// NotifyChangedLocked commits changes while the caller already holds workMu.
+// NotifyChangedLocked commits changes while the caller already holds workMu
+// and the store lock.
 func (s *Service) NotifyChangedLocked(reason string) {
 	committed, err := s.runner.CommitAll("lazytodo: " + reason)
 	if err != nil {
@@ -252,8 +281,12 @@ func (s *Service) Sync() error {
 
 	s.setStatus(StateSyncing, "")
 
-	s.workMu.Lock()
-	err := s.prepareLocked()
+	unlock, err := s.lockWork()
+	if err != nil {
+		s.fail("commit", err)
+		return err
+	}
+	err = s.prepareLocked()
 	if err == nil {
 		_, err = s.runner.CommitAll("lazytodo: sync")
 	}
@@ -261,7 +294,7 @@ func (s *Service) Sync() error {
 	s.mu.Lock()
 	targetSeq := s.dirtySeq
 	s.mu.Unlock()
-	s.workMu.Unlock()
+	unlock()
 
 	if err != nil {
 		s.fail("commit", err)
@@ -296,9 +329,12 @@ func (s *Service) Pull() error {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 
-	s.workMu.Lock()
-	err := s.prepareLocked()
-	s.workMu.Unlock()
+	unlock, err := s.lockWork()
+	if err != nil {
+		return err
+	}
+	err = s.prepareLocked()
+	unlock()
 	if err != nil {
 		return err
 	}
@@ -323,8 +359,11 @@ func (s *Service) pullUnlocked(strictFetch bool) (bool, error) {
 		return false, nil
 	}
 
-	s.workMu.Lock()
-	defer s.workMu.Unlock()
+	unlock, err := s.lockWork()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
 
 	remoteRef := s.remote + "/" + s.branch
 	if !s.runner.RefExists(remoteRef) || !s.runner.HasCommits() {

@@ -56,6 +56,13 @@ func (s *ConfigService) updateStorageRoot(root string, force bool) (repository.C
 		return repository.Config{}, err
 	}
 
+	// Another process must not write between the copy and the removal below.
+	unlock, err := repofs.LockStore(oldTasksPath)
+	if err != nil {
+		return repository.Config{}, err
+	}
+	defer unlock()
+
 	copiedTasks, err := repofs.CopyFile(oldTasksPath, newTasksPath, force)
 	if err != nil {
 		return repository.Config{}, err
