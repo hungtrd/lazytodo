@@ -20,8 +20,8 @@ make test           # go test ./... -cover
 |---|---|
 | A CLI command (`internal/cli`) | `go test ./internal/cli`, then run it for real in isolation (below), with `--json` where the command has it, and compare the output with `skills/lazytodo/SKILL.md` |
 | TUI (`internal/ui`) | `go test ./internal/ui`; layout, styling or keybinding changes also need a manual `make ui` run in isolation, reported with what was checked |
-| Task logic (`internal/task`, `internal/domain`) | `go test ./internal/task ./internal/domain` |
-| Storage (`internal/repository/fs`) | `go test ./internal/repository/...`, including the legacy `tasks.json` reader tests, so existing stores still load |
+| Task logic (`internal/app`, `internal/domain`) | `go test ./internal/app ./internal/domain` |
+| Storage (`internal/repository/fs`) | `go test ./internal/repository/...` |
 | Git sync (`internal/gitsync`, `lazytodo sync`) | `go test ./internal/gitsync` (tests use a bare repo under `t.TempDir()` and skip without `git`: report a skip as a skip); for a real run, `sync init` against a local bare repo in isolation |
 | Version stamping | `VERSION=v0.0.0-test make build && ./lazytodo version` |
 

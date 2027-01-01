@@ -203,6 +203,7 @@ func TestCLI_AgentModeBlocksDestructiveAndConfigCommands(t *testing.T) {
 		{"sync", "disable", "--json"},
 		{"bind", "work", t.TempDir(), "--json"},
 		{"unbind", t.TempDir(), "--json"},
+		{"skill", "install", "--json"},
 		{"ui", "--json"},
 		{"ui", "--here", "--json"},
 		{"--ui", "--json"},

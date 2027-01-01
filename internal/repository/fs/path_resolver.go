@@ -140,6 +140,11 @@ func RemoveFile(path string) error {
 	return nil
 }
 
+// WriteFile replaces path atomically, creating missing parent directories.
+func WriteFile(path string, data []byte) error {
+	return atomicWriteFile(path, data, 0o644)
+}
+
 func atomicWriteFile(path string, data []byte, mode iofs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

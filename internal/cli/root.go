@@ -109,6 +109,7 @@ func NewRootCommand(deps Dependencies) *cobra.Command {
 		a.newUICommand(),
 		a.newConfigCommand(),
 		a.newSyncCommand(),
+		a.newSkillCommand(),
 		a.newVersionCommand(),
 	)
 	configureUsageTemplate(root)

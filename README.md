@@ -13,7 +13,7 @@ A terminal-first task manager with a scriptable Go CLI (Cobra) and an optional k
 - **Due dates/times & completion tracking**: optional `due_at` supporting date-only (`YYYY-MM-DD`) or date + hour:minute (`YYYY-MM-DD HH:MM`, plus shortcuts like `today`, `tomorrow 09:00`, `fri`, `+3d`, `+2h`), `--overdue`/`--due-before` filters, and automatic `completed_at` timestamps.
 - **Redesigned Bubble Tea TUI**: horizontal and vertical kanban layouts (`V`), viewport scrolling, Space Switcher (`p`), Live Filter (`/`), Backlog View (`B`), Archive View (`A`), Task Detail (`enter`), Create/Edit modal with `$EDITOR` and Esc discard confirmation, Undo (`u`), Yank (`y`/`Y`), and `NO_COLOR=1` support.
 - **Field-level 3-way Git Sync**: custom git merge drivers for `tasks.jsonl` and `settings.json` so concurrent offline edits to different fields both survive cleanly.
-- **Agent-safe mode**: `LAZYTODO_AGENT_MODE=1` is enforced directly by the binary to block destructive, config, sync setup, binding, and interactive UI commands; includes an OpenClaw skill in `skills/lazytodo/SKILL.md`.
+- **Agent-safe mode**: `LAZYTODO_AGENT_MODE=1` is enforced directly by the binary to block destructive, config, sync setup, binding, and interactive UI commands; includes a skill for coding agents, installed with `lazytodo skill install`.
 
 ## Install
 
@@ -241,15 +241,28 @@ Sync failures never block local task operations; errors are logged to `~/.lazyto
 
 On GitHub, create a **fine-grained** personal access token scoped to **Only select repositories** (just your data repo) with **Contents: Read and write** and nothing else.
 
-## AI agents & OpenClaw
+## AI coding agents
 
-`skills/lazytodo/SKILL.md` documents the CLI workflow and JSON contract for coding agents and [OpenClaw](https://github.com/openclaw/openclaw):
+The binary ships with a skill that teaches coding agents the CLI workflow and JSON contract. Install it once, and again after upgrading lazytodo:
 
 ```bash
-ln -s "$(pwd)/skills/lazytodo" ~/.openclaw/skills/lazytodo
+lazytodo skill install                  # every supported agent
+lazytodo skill install --agent claude   # ~/.claude/skills (or $CLAUDE_CONFIG_DIR/skills)
+lazytodo skill install --agent codex    # ~/.agents/skills, shared by Codex, OpenCode and Antigravity CLI (agy)
+lazytodo skill status                   # not installed, current, outdated, or modified
+lazytodo skill print                    # SKILL.md on stdout, for any other agent
 ```
 
-Set `LAZYTODO_AGENT_MODE=1` in an agent's environment to enforce a hard safety boundary inside the binary itself. Under agent mode, `purge`, `config set/reset`, `sync init/enable/disable`, `bind`, `unbind`, `ui`/`--ui`, and flagless interactive `edit` fail immediately with error code `agent_mode_forbidden`, while read/create/edit/archive/restore/sync-pull/sync-now remain available.
+`install` refuses to replace a skill you edited or that lazytodo did not write; pass `--force` to replace it. When working on lazytodo itself, link the checkout instead: `ln -s "$(pwd)/skills/lazytodo" ~/.claude/skills/lazytodo`.
+
+Tasks live outside your project, so an agent sandbox may allow `list` but block `create` and `edit`. For Codex in `workspace-write` mode, add the store to `~/.codex/config.toml` (use your own storage root if you changed it):
+
+```toml
+[sandbox_workspace_write]
+writable_roots = ["/Users/you/.lazytodo"]
+```
+
+Set `LAZYTODO_AGENT_MODE=1` in an agent's environment to enforce a hard safety boundary inside the binary itself. Under agent mode, `purge`, `config set/reset`, `sync init/enable/disable`, `bind`, `unbind`, `skill install`, `ui`/`--ui`, and flagless interactive `edit` fail immediately with error code `agent_mode_forbidden`, while read/create/edit/archive/restore/sync-pull/sync-now remain available.
 
 ## Persistence & Config
 

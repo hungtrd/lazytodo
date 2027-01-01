@@ -1,6 +1,6 @@
 # lazytodo
 
-A todo manager: a scriptable Go CLI (Cobra) with an optional Bubble Tea kanban TUI. Tasks are stored as JSONL files and can sync through a git repository the user owns. `skills/lazytodo/SKILL.md` is the OpenClaw skill for people *using* the CLI; update it with every change to the CLI surface.
+A todo manager: a scriptable Go CLI (Cobra) with an optional Bubble Tea kanban TUI. Tasks are stored as JSONL files and can sync through a git repository the user owns. `skills/lazytodo/SKILL.md` is the skill for coding agents (Claude Code, Codex, OpenCode, agy) *using* the CLI; update it with every change to the CLI surface.
 
 ## Commands
 
