@@ -18,6 +18,7 @@ One Go binary: a Cobra CLI with an optional Bubble Tea TUI, storing tasks as JSO
 | Task store | `~/.lazytodo/tasks.jsonl` by default; `<root>/lazytodo/tasks.jsonl` for a custom root; with sync, the root is the sync repository (default `~/.lazytodo/sync`) | Yes |
 | Settings: layout and synced preferences | `settings.json` beside the task store | Yes |
 | Sync log | `~/.lazytodo/sync.log` | No |
+| Agent skill, embedded in the binary from `skills/lazytodo/SKILL.md` | `~/.claude/skills/lazytodo` and `~/.agents/skills/lazytodo`, written by `skill install` ([ADR 0011](adr/0011-skill-embedded-in-binary.md)) | No |
 | Git token | `LAZYTODO_GIT_TOKEN` only (network git commands only) | No |
 
 ## Invariants

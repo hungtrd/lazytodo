@@ -1,8 +1,7 @@
 ---
 name: lazytodo
-description: Manage local and git-synced tasks with the lazytodo CLI — organize by Space and Tags, append Notes, filter by directory binding (--here), and address tasks safely by UID.
-homepage: https://github.com/hungtrd/lazytodo
-metadata: {"openclaw":{"requires":{"bins":["lazytodo"]},"os":["darwin","linux"],"emoji":"✅"}}
+description: Manage tasks with the lazytodo CLI. Use when the user wants to add, find, update, finish or archive a todo, or asks what is left to do.
+compatibility: Requires the lazytodo binary on PATH (macOS or Linux) and write access to ~/.lazytodo or the configured storage root.
 ---
 
 # lazytodo
@@ -16,11 +15,11 @@ to `archived` rather than disappearing. Tasks can belong to an optional
 ## Safety rules
 
 - **`LAZYTODO_AGENT_MODE=1` is enforced by the binary.** When set, `purge`,
-  `config set/reset`, `sync init/enable/disable`, `bind`, `unbind`, and
-  `ui`/`--ui` fail immediately with error code `agent_mode_forbidden`.
+  `config set/reset`, `sync init/enable/disable`, `bind`, `unbind`,
+  `skill install`, and `ui`/`--ui` fail immediately with error code `agent_mode_forbidden`.
 - **Even without `LAZYTODO_AGENT_MODE=1`, never run `purge`, `config set/reset`,
-  `sync init/enable/disable`, `bind`, or `unbind` without explicit user
-  approval.**
+  `sync init/enable/disable`, `bind`, `unbind`, or `skill install` without
+  explicit user approval.**
 - **Never read, print, echo, or copy `LAZYTODO_GIT_TOKEN`**, and do not inspect
   environment variables looking for it.
 - `delete` is safe: it archives, and `restore` brings the task back.
@@ -73,6 +72,10 @@ Notes that will otherwise trip you up:
 - **`--here` uses the directory binding configured by the user.** If it returns
   `unbound_directory`, suggest `lazytodo bind <space>` to the user instead of
   guessing a space name.
+- **`storage_error` on a write while reads work usually means a sandbox is
+  blocking the task store**, which lives outside the project. Request permission
+  to run the command outside the sandbox; do not point `LAZYTODO_DIR` elsewhere,
+  because that creates a separate, empty store.
 
 ## Output shape
 
@@ -110,7 +113,7 @@ return an array:
 ## Worked examples
 
 ```bash
-# Inspect backlog for the repository bound to the current directory
+# List active tasks for the repository bound to the current directory
 lazytodo list --here --json
 
 # Pick up a task by UID and record progress

@@ -124,6 +124,8 @@ main() {
       printf '\nAdd %s to your PATH:\n  export PATH="%s:$PATH"\n' "$install_dir" "$install_dir"
       ;;
   esac
+
+  printf '\nUsing a coding agent? Add the lazytodo skill:\n  %s skill install\n' "$BIN"
 }
 
 main "$@"

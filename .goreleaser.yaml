@@ -49,6 +49,9 @@ homebrew_casks:
     homepage: https://github.com/hungtrd/lazytodo
     description: Terminal-first task manager with a scriptable Go CLI, kanban TUI, and 3-way git sync
     license: MIT
+    caveats: |
+      Using a coding agent? Add the lazytodo skill:
+        lazytodo skill install
     skip_upload: '{{ if not (index .Env "HOMEBREW_TAP_TOKEN") }}true{{ else }}auto{{ end }}'
     repository:
       owner: hungtrd
